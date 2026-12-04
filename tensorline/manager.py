@@ -99,7 +99,8 @@ class ModelManager:
         slot = m.slots[spec.name]
         slot.engine, slot.last_used, slot.loads = engine, time.monotonic(), 1
         kv = getattr(engine, "paged", None)
-        kv_bytes = sum(t.numel() * t.element_size() for t in kv.k_cache + kv.v_cache) if kv else 0
+        kv_bytes = sum(t.numel() * t.element_size() for t in kv.k_cache + kv.v_cache + kv.k_scale + kv.v_scale
+                       if t is not None) if kv else 0
         slot.footprint = getattr(engine, "weight_bytes", 0) + kv_bytes
         return m
 

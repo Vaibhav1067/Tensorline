@@ -69,6 +69,8 @@ class Sequence:
     spec_prop: int = 0
     spec_acc: int = 0
     spec_miss: int = 0                                # consecutive lookups that found no draft
+    lora: int = 0                                     # LoRA adapter slot (0 = base model)
+    hash_seed: int | None = None                      # prefix-cache namespace (per adapter)
 
     @property
     def num_generated(self) -> int:
@@ -82,12 +84,13 @@ class BatchEngine(Engine):
                  max_batched_tokens: int = 2048, max_model_len: int = 4096,
                  cuda_graphs: bool = True, prefix_caching: bool = True,
                  quant: str | None = None, kv_cache_gb: float | None = None,
-                 graph_warmup_tokens: int = 512, overlap: bool = True, spec_tokens: int = 0):
+                 graph_warmup_tokens: int = 512, overlap: bool = True, spec_tokens: int = 0,
+                 kv_dtype: str = "auto", lora_adapters: dict[str, str] | None = None):
         super().__init__(model_id, device, dtype, quant)
         if self.quant and self.device == "cuda":
             self._warm_quant_kernels(max_num_seqs)
         if num_blocks is None:
-            per_block = PagedModel.bytes_per_block(self.model, block_size)
+            per_block = PagedModel.bytes_per_block(self.model, block_size, kv_dtype)
             if kv_cache_gb is not None:
                 num_blocks = int(kv_cache_gb * (1 << 30)) // per_block
             elif self.device == "cuda":
@@ -100,7 +103,11 @@ class BatchEngine(Engine):
             warnings.warn(f"KV cache holds only {num_blocks * block_size} tokens ({num_blocks} blocks): "
                           f"{max_num_seqs} concurrent sequences will queue or preempt. Free GPU memory "
                           "(another process may be holding it) or pass --kv-cache-gb.", stacklevel=2)
-        self.paged = PagedModel(self.model, num_blocks, block_size)
+        self.paged = PagedModel(self.model, num_blocks, block_size, kv_dtype)
+        self.loras = None
+        if lora_adapters:                              # before graph capture: graphs bake them in
+            from .lora import LoraSet
+            self.loras = self.paged.lora = LoraSet(self.model, lora_adapters)
         self.alloc = BlockAllocator(num_blocks, prefix_caching)
         self.graphs = None
         if cuda_graphs and self.device == "cuda":
@@ -169,12 +176,19 @@ class BatchEngine(Engine):
 
     # ---- public API ----
     def _submit(self, prompt: str, params: SamplingParams, stats: GenStats, sink: _Sink) -> Sequence:
+        lora = 0
+        if params.lora is not None:
+            if self.loras is None or params.lora not in self.loras.slot:
+                raise ValueError(f"unknown LoRA adapter {params.lora!r}")
+            lora = self.loras.slot[params.lora]
         ids = self.tokenizer(prompt).input_ids
         if len(ids) >= self.max_model_len:
             raise ValueError(f"prompt has {len(ids)} tokens; max_model_len is {self.max_model_len}")
         seq = Sequence(next(self._ids), len(ids), list(ids), params,
                        params.stop_token_ids or self.default_stops, sink, stats,
                        time.perf_counter())
+        if lora:                     # an adapter's KV differs from the base model's: own cache namespace
+            seq.lora, seq.hash_seed = lora, hash(("lora", params.lora))
         stats.prompt_tokens = len(ids)
         with self._cv:
             self.waiting.append(seq)
@@ -265,7 +279,7 @@ class BatchEngine(Engine):
 
     def _match_prefix(self, seq: Sequence) -> None:
         """Point a fresh sequence at cached blocks for the longest already-computed prefix."""
-        bs, parent = self.block_size, None
+        bs, parent = self.block_size, seq.hash_seed
         for i in range(len(seq.tokens) // bs):
             h = block_hash(parent, seq.tokens[i * bs:(i + 1) * bs])
             blk = self.alloc.lookup(h)
@@ -285,7 +299,7 @@ class BatchEngine(Engine):
         # so only blocks whose tokens are all known on the host can be hashed.
         while len(seq.hashes) < min(seq.num_computed, len(seq.tokens)) // bs:
             i = len(seq.hashes)
-            h = block_hash(seq.hashes[-1] if i else None, seq.tokens[i * bs:(i + 1) * bs])
+            h = block_hash(seq.hashes[-1] if i else seq.hash_seed, seq.tokens[i * bs:(i + 1) * bs])
             seq.hashes.append(h)
             self.alloc.register(seq.blocks[i], h)
 
@@ -323,6 +337,12 @@ class BatchEngine(Engine):
             if n <= 0:
                 continue
             while not self._grow(seq, seq.num_computed + n):
+                if self.running == [seq]:        # alone and still out of blocks: it can never fit.
+                    self.running.remove(seq)     # (preempting it would recompute and loop forever)
+                    self._release(seq)
+                    seq.done = True
+                    self._emit(seq, RuntimeError("sequence outgrew the whole KV cache"))
+                    break
                 victim = self.running[-1]        # newest running sequence
                 self._preempt(victim)
                 budget += sum(k for s, k in plan if s is victim)
@@ -373,7 +393,7 @@ class BatchEngine(Engine):
         for seq, n in plan:
             end = seq.num_computed + n
             chunks.append(SeqChunk(seq.tokens[seq.num_computed:end], seq.num_computed,
-                                   seq.blocks, want_logits=end == len(seq.tokens)))
+                                   seq.blocks, end == len(seq.tokens), seq.lora))
         if self.graphs is not None and self.graphs.can_run(chunks):
             logits = self.graphs.run(chunks)        # pure decode step: replay a CUDA graph
         else:
@@ -389,7 +409,7 @@ class BatchEngine(Engine):
             self._publish_full_blocks(seq)
         now = time.perf_counter()
         for i, seq in enumerate(sampled):
-            tok = greedy[i] if seq.params.temperature <= 0 else sample(logits[i], seq.params)
+            tok = greedy[i] if seq.params.plain_greedy else sample(logits[i], seq.params)
             self._accept(seq, tok, now)
 
     def _accept(self, seq: Sequence, tok: int, now: float) -> None:
@@ -451,7 +471,7 @@ class BatchEngine(Engine):
         for s, d in zip(seqs, drafts):
             offs.append(len(chunks))
             for j, tok in enumerate([s.tokens[-1]] + d):
-                chunks.append(SeqChunk([tok], s.num_computed + j, s.blocks, True))
+                chunks.append(SeqChunk([tok], s.num_computed + j, s.blocks, True, s.lora))
         if not self.graphs.can_run(chunks):
             return False
         preds = self.graphs.run(chunks).argmax(dim=-1).tolist()
@@ -477,7 +497,7 @@ class BatchEngine(Engine):
 
     # ---- overlap scheduler ----
     def _overlappable(self, plan, chunks) -> bool:
-        return (self.overlap and all(s.params.temperature <= 0 for s, _ in plan)
+        return (self.overlap and all(s.params.plain_greedy for s, _ in plan)
                 and self.graphs.can_run(chunks))
 
     def _launch(self, seqs: list[Sequence], chunks: list[SeqChunk], dev_ids=None):
@@ -515,7 +535,7 @@ class BatchEngine(Engine):
         if self.spec_tokens and not all(self._spec_cold(s) for s in seqs):
             return False                             # someone may draft: go through _spec_step
         for s in seqs:   # the pending token gets appended at resolve; leave room for one more
-            if (s.params.temperature > 0 or s.num_generated + 2 > s.params.max_tokens
+            if (not s.params.plain_greedy or s.num_generated + 2 > s.params.max_tokens
                     or len(s.tokens) + 2 > self.max_model_len):
                 return False
         return all(self._grow(s, s.num_computed + 1) for s in seqs)
@@ -527,7 +547,7 @@ class BatchEngine(Engine):
         live = [i for i, s in enumerate(seqs) if not s.done]
         nxt = [seqs[i] for i in live]
         ids = tok_dev if len(live) == len(seqs) else tok_dev[torch.tensor(live, device=tok_dev.device)]
-        chunks = [SeqChunk([0], s.num_computed, s.blocks, True) for s in nxt]
+        chunks = [SeqChunk([0], s.num_computed, s.blocks, True, s.lora) for s in nxt]
         self._inflight = self._launch(nxt, chunks, ids)
         self.overlapped_steps += 1
         self._resolve(prev)
@@ -556,8 +576,8 @@ class BatchEngine(Engine):
                     self._flush()                # e.g. a "does not fit" error emitted by _schedule
                     continue
                 chunks = [SeqChunk(s.tokens[s.num_computed:s.num_computed + n], s.num_computed, s.blocks,
-                                   want_logits=s.num_computed + n == len(s.tokens)) for s, n in plan]
-                if (self.spec_tokens and all(s.params.temperature <= 0 for s, _ in plan)
+                                   s.num_computed + n == len(s.tokens), s.lora) for s, n in plan]
+                if (self.spec_tokens and all(s.params.plain_greedy for s, _ in plan)
                         and self.graphs.can_run(chunks) and self._spec_step(plan)):
                     pass
                 elif self._overlappable(plan, chunks):

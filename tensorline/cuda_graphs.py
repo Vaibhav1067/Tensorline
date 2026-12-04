@@ -35,6 +35,16 @@ def _pow2_upto(limit: int) -> list[int]:
     return out + [limit]
 
 
+_SIDE: torch.cuda.Stream | None = None
+
+
+def _side_stream() -> torch.cuda.Stream:
+    global _SIDE
+    if _SIDE is None:
+        _SIDE = torch.cuda.Stream()
+    return _SIDE
+
+
 class CudaGraphDecoder:
     def __init__(self, pm: PagedModel, max_batch: int, max_blocks_per_seq: int):
         self.pm = pm
@@ -45,9 +55,10 @@ class CudaGraphDecoder:
         self.out = torch.empty(max_batch, vocab, device=pm.device, dtype=pm.dtype)
         self.graphs: dict[tuple[int, int], tuple[torch.cuda.CUDAGraph, torch.Tensor, torch.Tensor]] = {}
         self.replays = 0
-        # One warm-up stream for every capture: each new stream gets its own cuBLAS workspace
-        # (~8 MiB each), which leaked ~260 MiB across 42 captures before this was shared.
-        self.side = torch.cuda.Stream()
+        # One warm-up stream for every capture in the process: cuBLAS keeps a workspace (~8 MiB) per
+        # stream it has seen, forever. A stream per capture leaked ~260 MiB over 42 captures; a
+        # stream per engine still leaked 8 MiB per model load/unload cycle.
+        self.side = _side_stream()
 
     def can_run(self, chunks: list[SeqChunk]) -> bool:
         return (len(chunks) <= self.batch_buckets[-1]
@@ -56,8 +67,8 @@ class CudaGraphDecoder:
 
     def _padding(self, B: int, NB: int) -> list[int]:
         sb = self.pm.scratch_block
-        # ids, pos, slots, lens, then the [B, NB] block table
-        return [0] * B + [0] * B + [sb * self.pm.block_size] * B + [1] * B + [sb] * (B * NB)
+        # ids, pos, slots, lens, then the [B, NB] block table, then each row's LoRA slot
+        return [0] * B + [0] * B + [sb * self.pm.block_size] * B + [1] * B + [sb] * (B * NB) + [0] * B
 
     @torch.inference_mode()
     def _capture(self, B: int, NB: int):
@@ -65,10 +76,11 @@ class CudaGraphDecoder:
         buf = torch.tensor(self._padding(B, NB), dtype=torch.long, device=dev)
         host = torch.empty(buf.numel(), dtype=torch.long).pin_memory()
         ids, pos, slots, lens = (buf[i * B:(i + 1) * B] for i in range(4))
-        tables = buf[4 * B:].view(B, NB)
+        tables = buf[4 * B:4 * B + B * NB].view(B, NB)
+        lora = buf[4 * B + B * NB:]
 
         def step():
-            self.out[:B].copy_(self.pm.decode_core(ids, pos, slots, tables, lens))
+            self.out[:B].copy_(self.pm.decode_core(ids, pos, slots, tables, lens, lora))
 
         side = self.side
         side.wait_stream(torch.cuda.current_stream())
@@ -117,6 +129,7 @@ class CudaGraphDecoder:
             vals[3 * B + i] = p + 1
             row = 4 * B + i * NB
             vals[row:row + len(c.block_table)] = c.block_table
+            vals[4 * B + B * NB + i] = c.lora
         host.copy_(torch.tensor(vals, dtype=torch.long))
         buf.copy_(host, non_blocking=True)
         if dev_ids is not None:

@@ -27,6 +27,13 @@ class SamplingParams:
     temperature: float = 0.0  # 0 => greedy
     top_p: float = 1.0
     stop_token_ids: set[int] = field(default_factory=set)
+    lora: str | None = None    # LoRA adapter name (BatchEngine with adapters loaded)
+    constraint: object = None  # e.g. constrain.JsonConstraint: picks only tokens that keep output valid
+
+    @property
+    def plain_greedy(self) -> bool:
+        """Greedy with no constraint: the token is a bare argmax, so it can stay on the GPU."""
+        return self.temperature <= 0 and self.constraint is None
 
 
 @dataclass
@@ -40,6 +47,8 @@ class GenStats:
 
 
 def sample(logits: torch.Tensor, p: SamplingParams) -> int:
+    if p.constraint is not None:
+        return p.constraint.pick(logits, p.temperature, p.top_p)
     if p.temperature <= 0:
         return int(torch.argmax(logits, dim=-1))
     probs = torch.softmax(logits.float() / p.temperature, dim=-1)

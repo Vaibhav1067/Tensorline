@@ -104,10 +104,11 @@ class SeqChunk:
     start: int              # position of first token == tokens already in the KV cache
     block_table: list[int]
     want_logits: bool       # True if the last token of this chunk should be sampled from
+    lora: int = 0           # LoRA adapter slot (0 = base model)
 
 
 class PagedModel:
-    def __init__(self, hf_model, num_blocks: int, block_size: int = 16):
+    def __init__(self, hf_model, num_blocks: int, block_size: int = 16, kv_dtype: str = "auto"):
         self.hf = hf_model
         self.inner = hf_model.model
         cfg = hf_model.config
@@ -122,30 +123,95 @@ class PagedModel:
         p = next(hf_model.parameters())
         self.device, self.dtype = p.device, p.dtype
         self.fast_attn = paged_attn.available() and self.device.type == "cuda"
+        self.lora = None                  # a lora.LoraSet once adapters are installed
         # One extra block past the allocator's range: a scratch sink for the K/V writes of
         # padding rows in fixed-shape (CUDA-graph) batches. It is never part of a real sequence.
         self.scratch_block = num_blocks
+        # kv_dtype="int8": K/V stored as int8 with one fp16 scale per (token, KV head), absmax over
+        # head_dim. ~1.03 bytes/element instead of 2, so the same memory holds ~1.9x the tokens.
+        if kv_dtype not in ("auto", "int8"):
+            raise ValueError(f"kv_dtype must be 'auto' or 'int8', got {kv_dtype!r}")
+        self.kv_int8 = kv_dtype == "int8"
         shape = (num_blocks + 1, block_size, self.n_kv, self.head_dim)
-        self.k_cache = [torch.zeros(shape, device=self.device, dtype=self.dtype) for _ in self.inner.layers]
-        self.v_cache = [torch.zeros(shape, device=self.device, dtype=self.dtype) for _ in self.inner.layers]
+        cdt = torch.int8 if self.kv_int8 else self.dtype
+        n = len(self.inner.layers)
+        self.k_cache = [torch.zeros(shape, device=self.device, dtype=cdt) for _ in range(n)]
+        self.v_cache = [torch.zeros(shape, device=self.device, dtype=cdt) for _ in range(n)]
+        self.k_scale = [torch.ones(shape[:3], device=self.device, dtype=self.dtype) if self.kv_int8 else None
+                        for _ in range(n)]
+        self.v_scale = [torch.ones(shape[:3], device=self.device, dtype=self.dtype) if self.kv_int8 else None
+                        for _ in range(n)]
+        # Per-channel K smoothing for the int8 cache (see calibrate_k_smoothing).
+        self.k_smooth: list = [None] * n          # [n_kv, d]: the cache stores K / s
+        self.q_smooth: list = [None] * n          # [n_heads, d]: queries reading the cache use q * s
+        if self.kv_int8:
+            self.calibrate_k_smoothing()
+
+    @torch.inference_mode()
+    def calibrate_k_smoothing(self, alpha: float = 0.5) -> None:
+        """Qwen2-style models have a few key channels (driven by the k_proj bias) that are 10-100x
+        larger than the rest. A per-token int8 scale is then set by those channels and every other
+        channel loses precision (+3.6% WikiText-2 perplexity on Qwen2.5-0.5B). So K is divided by a
+        per-channel factor s = max|K|^alpha before quantisation, and queries that attend to the cache
+        are multiplied by s: q.k == (q*s).(k/s), so attention is unchanged except for rounding
+        (SmoothQuant's trick, applied to the KV cache). s is shared within each RoPE pair
+        (i, i + d/2) because RoPE rotates a pair into itself. Calibrated once on fixed random tokens: the
+        outlier channels are a property of the weights, not of the input."""
+        g = torch.Generator().manual_seed(0)       # any text works; random ids keep it dependency-free
+        ids = torch.randint(100, min(self.hf.config.vocab_size, 30000), (1, 512), generator=g).to(self.device)
+        amax = {}
+        hooks = [layer.self_attn.k_proj.register_forward_hook(
+                 lambda m, i, o, li=li: amax.__setitem__(li, o.reshape(-1, o.shape[-1]).abs().amax(0)))
+                 for li, layer in enumerate(self.inner.layers)]
+        try:
+            self.hf(ids)
+        finally:
+            for h in hooks:
+                h.remove()
+        half = self.head_dim // 2
+        for li in range(len(self.inner.layers)):
+            m = amax[li].float().view(self.n_kv, self.head_dim)
+            m = torch.maximum(m[:, :half], m[:, half:]).repeat(1, 2)          # one factor per RoPE pair
+            sm = m.clamp_min(1e-2).pow(alpha)
+            sm = sm / sm.mean(-1, keepdim=True)
+            self.k_smooth[li] = sm.to(self.dtype)
+            self.q_smooth[li] = sm.repeat_interleave(self.group, 0).to(self.dtype)
+
+    def _store(self, cache, scale, slots, x) -> None:
+        """Write x [T, n_kv, d] to the cache slots (quantising when the cache is int8)."""
+        flat = cache.view(-1, self.n_kv, self.head_dim)
+        if scale is None:
+            flat.index_copy_(0, slots, x)
+            return
+        xf = x.float()
+        s = xf.abs().amax(-1).clamp_min(1e-8) / 127.0                  # [T, n_kv]
+        flat.index_copy_(0, slots, torch.round(xf / s[..., None]).to(torch.int8))
+        scale.view(-1, self.n_kv).index_copy_(0, slots, s.to(scale.dtype))
+
+    def _load(self, cache, scale, idx) -> torch.Tensor:
+        """cache[idx] in the model dtype (dequantised when the cache is int8)."""
+        if scale is None:
+            return cache[idx]
+        return cache[idx].to(self.dtype) * scale[idx][..., None]
 
     @staticmethod
-    def bytes_per_block(hf_model, block_size: int = 16) -> int:
+    def bytes_per_block(hf_model, block_size: int = 16, kv_dtype: str = "auto") -> int:
         cfg = hf_model.config
         a = hf_model.model.layers[0].self_attn
         elem = next(hf_model.parameters()).element_size()
-        return 2 * cfg.num_hidden_layers * block_size * cfg.num_key_value_heads * a.head_dim * elem
+        per_tok_head = a.head_dim + elem if kv_dtype == "int8" else a.head_dim * elem   # int8 + 1 scale
+        return 2 * cfg.num_hidden_layers * block_size * cfg.num_key_value_heads * per_tok_head
 
-    def _decode_attn(self, q, kc, vc, tables, lens, mask) -> torch.Tensor:
+    def _decode_attn(self, q, kc, vc, ks, vs, tables, lens, mask) -> torch.Tensor:
         """One query token per sequence -> [B, n_heads, d]. On CUDA: the Triton paged kernel reads
         K/V blocks in place. Otherwise: gather into a padded buffer + SDPA, folding each KV head's
         query group into SDPA's query axis (GQA without copying K/V)."""
         if self.fast_attn:
-            return paged_attn.paged_decode(q, kc, vc, tables, lens, self.scale)
+            return paged_attn.paged_decode(q, kc, vc, tables, lens, self.scale, ks, vs)
         B, NB = tables.shape
         L = NB * self.block_size
-        kd = kc[tables].view(B, L, self.n_kv, self.head_dim).transpose(1, 2)
-        vd = vc[tables].view(B, L, self.n_kv, self.head_dim).transpose(1, 2)
+        kd = self._load(kc, ks, tables).view(B, L, self.n_kv, self.head_dim).transpose(1, 2)
+        vd = self._load(vc, vs, tables).view(B, L, self.n_kv, self.head_dim).transpose(1, 2)
         qd = q.view(B, self.n_kv, self.group, self.head_dim)
         od = F.scaled_dot_product_attention(qd, kd, vd, attn_mask=mask, scale=self.scale)
         return od.reshape(B, self.n_heads, self.head_dim)
@@ -162,34 +228,38 @@ class PagedModel:
         x = x.transpose(0, 1)[:, None].expand(self.n_kv, self.group, ctx, self.head_dim)
         return x.reshape(1, self.n_heads, ctx, self.head_dim)
 
-    def decode_core(self, ids, pos, slots, tables, lens) -> torch.Tensor:
+    def decode_core(self, ids, pos, slots, tables, lens, lora_ids=None) -> torch.Tensor:
         """Pure-tensor decode step for B sequences, one token each, with fixed shapes and no host
         syncs, so it can be captured in a CUDA graph. ids/pos/slots/lens: [B]; tables: [B, NB].
         Returns logits [B, vocab]."""
         B, NB = tables.shape
         L = NB * self.block_size
         mask = (torch.arange(L, device=ids.device)[None, :] < lens[:, None])[:, None, None, :]
+        if self.lora is not None:
+            self.lora.set_graph(lora_ids)
         x = self.inner.embed_tokens(ids)
         cos, sin = self.inner.rotary_emb(x[None], pos[None])
         cos, sin = cos[0].contiguous(), sin[0].contiguous()
         pending = None                    # previous sub-block's output, folded into the next norm
-        for layer, kc, vc in zip(self.inner.layers, self.k_cache, self.v_cache):
+        for layer, kc, vc, ks, vs, ksm, qsm in zip(self.inner.layers, self.k_cache, self.v_cache,
+                                                   self.k_scale, self.v_scale, self.k_smooth, self.q_smooth):
             attn = layer.self_attn
             h = add_rmsnorm(x, pending, layer.input_layernorm)      # x += pending; h = norm(x)
             q = attn.q_proj(h).view(B, self.n_heads, self.head_dim)
             k = attn.k_proj(h).view(B, self.n_kv, self.head_dim)
             v = attn.v_proj(h).view(B, self.n_kv, self.head_dim)
             rope_(q, k, cos, sin)
-            kc.view(-1, self.n_kv, self.head_dim).index_copy_(0, slots, k)
-            vc.view(-1, self.n_kv, self.head_dim).index_copy_(0, slots, v)
-            od = self._decode_attn(q, kc, vc, tables, lens, mask)
+            self._store(kc, ks, slots, k if ksm is None else k / ksm)
+            self._store(vc, vs, slots, v)
+            od = self._decode_attn(q if qsm is None else q * qsm, kc, vc, ks, vs, tables, lens, mask)
             h = add_rmsnorm(x, attn.o_proj(od.reshape(B, -1)), layer.post_attention_layernorm)
             pending = layer.mlp(h)
         return self.hf.lm_head(add_rmsnorm(x, pending, self.inner.norm))
 
     @torch.inference_mode()
-    def forward(self, chunks: list[SeqChunk]) -> torch.Tensor:
-        """Run one step. Returns logits [num_chunks_wanting_logits, vocab] in chunk order."""
+    def forward(self, chunks: list[SeqChunk], all_rows: bool = False) -> torch.Tensor:
+        """Run one step. Returns logits [num_chunks_wanting_logits, vocab] in chunk order, or for
+        every token when `all_rows` (used to score text, e.g. perplexity through the KV cache)."""
         dev, bs = self.device, self.block_size
         ids, pos, slots = [], [], []
         decode_rows, prefill = [], []           # decode: (row, chunk); prefill: (row0, chunk)
@@ -202,6 +272,8 @@ class PagedModel:
                 slots.append(c.block_table[p_ // bs] * bs + p_ % bs)
             (decode_rows if len(c.token_ids) == 1 and c.start > 0 else prefill).append((row0, c))
         T = len(ids)
+        if self.lora is not None:
+            self.lora.set_eager([c.lora for c in chunks for _ in c.token_ids], dev)
         ids_t = torch.tensor(ids, device=dev)
         pos_t = torch.tensor(pos, device=dev)
         slots_t = torch.tensor(slots, device=dev)
@@ -242,15 +314,17 @@ class PagedModel:
         cos, sin = cos[0].contiguous(), sin[0].contiguous()
         pending = None                    # previous sub-block's output, folded into the next norm
 
-        for layer, kc, vc in zip(self.inner.layers, self.k_cache, self.v_cache):
+        for layer, kc, vc, ks, vs, ksm, qsm in zip(self.inner.layers, self.k_cache, self.v_cache,
+                                                   self.k_scale, self.v_scale, self.k_smooth, self.q_smooth):
             attn = layer.self_attn
             h = add_rmsnorm(x, pending, layer.input_layernorm)      # x += pending; h = norm(x)
             q = attn.q_proj(h).view(T, self.n_heads, self.head_dim)
             k = attn.k_proj(h).view(T, self.n_kv, self.head_dim)
             v = attn.v_proj(h).view(T, self.n_kv, self.head_dim)
             rope_(q, k, cos, sin)
-            kc.view(-1, self.n_kv, self.head_dim)[slots_t] = k
-            vc.view(-1, self.n_kv, self.head_dim)[slots_t] = v
+            qc = q if qsm is None else q * qsm          # queries that read K back from the cache
+            self._store(kc, ks, slots_t, k if ksm is None else k / ksm)
+            self._store(vc, vs, slots_t, v)
 
             o = torch.empty_like(q)
             if decode_rows:
@@ -259,7 +333,7 @@ class PagedModel:
                 # axis: q [B, n_kv, group, d] against k [B, n_kv, L, d]. (Passing enable_gqa
                 # with a mask instead drops SDPA to its slow math kernel.)
                 B = len(decode_rows)
-                o[d_idx] = self._decode_attn(q[d_idx], kc, vc, d_tables, d_lens, d_mask)
+                o[d_idx] = self._decode_attn(qc[d_idx], kc, vc, ks, vs, d_tables, d_lens, d_mask)
             if fresh:
                 qf = q[gidx].transpose(1, 2)                                   # [P, nh, Lp, d]
                 kf = self._expand_heads(k[gidx])
@@ -267,16 +341,16 @@ class PagedModel:
                 of = F.scaled_dot_product_attention(qf, kf, vf, attn_mask=f_mask, scale=self.scale)
                 o[f_rows] = of.transpose(1, 2)[valid]
             for row0, n, ctx, bt, m in r_meta:    # query i sees cached keys <= start + i
-                kp = self._expand_kv(kc[bt].view(-1, self.n_kv, self.head_dim)[:ctx])
-                vp = self._expand_kv(vc[bt].view(-1, self.n_kv, self.head_dim)[:ctx])
-                qp = q[row0:row0 + n].transpose(0, 1)[None]      # [1, nh, n, d]
+                kp = self._expand_kv(self._load(kc, ks, bt).view(-1, self.n_kv, self.head_dim)[:ctx])
+                vp = self._expand_kv(self._load(vc, vs, bt).view(-1, self.n_kv, self.head_dim)[:ctx])
+                qp = qc[row0:row0 + n].transpose(0, 1)[None]     # [1, nh, n, d]
                 op = F.scaled_dot_product_attention(qp, kp, vp, attn_mask=m, scale=self.scale)
                 o[row0:row0 + n] = op[0].transpose(0, 1)
             h = add_rmsnorm(x, attn.o_proj(o.reshape(T, -1)), layer.post_attention_layernorm)
             pending = layer.mlp(h)
 
-        rows, r = [], 0
-        for c in chunks:
+        rows, r = ([*range(T)] if all_rows else []), 0
+        for c in ([] if all_rows else chunks):
             r += len(c.token_ids)
             if c.want_logits:
                 rows.append(r - 1)

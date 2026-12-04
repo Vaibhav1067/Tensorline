@@ -15,6 +15,7 @@ from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from pydantic import BaseModel
 
+from .constrain import from_response_format
 from .engine import Engine, GenStats, SamplingParams
 from .manager import ModelManager, ModelSpec
 
@@ -41,6 +42,7 @@ class ChatRequest(BaseModel):
     temperature: float = 0.0
     top_p: float = 1.0
     stream: bool = False
+    response_format: Optional[dict] = None   # {"type": "json_object" | "json_schema", ...}
 
 
 def create_app(target: Engine | ModelManager) -> FastAPI:
@@ -66,11 +68,19 @@ def create_app(target: Engine | ModelManager) -> FastAPI:
                        weights_gb=round(e.weight_bytes / 2**30, 3))
         return out
 
+    loras = getattr(target, "loras", None) if single else None
+
+    def adapter(name: str | None) -> str | None:
+        """A request whose `model` names a loaded LoRA adapter runs on that adapter."""
+        return name if loras is not None and name in loras.slot and name != "<base>" else None
+
     @app.get("/v1/models")
     def models():
         return {"object": "list", "data": [
             {"id": s["name"], "object": "model", "owned_by": "tensorline", "root": s["model_id"],
-             "quant": s["quant"], "loaded": s["loaded"]} for s in manager.status()]}
+             "quant": s["quant"], "loaded": s["loaded"]} for s in manager.status()] + [
+            {"id": n, "object": "model", "owned_by": "tensorline", "parent": manager.default,
+             "root": target.model_id, "loaded": True} for n in (loras.names[1:] if loras else [])]}
 
     @app.get("/", include_in_schema=False)
     def dashboard():
@@ -161,10 +171,11 @@ def create_app(target: Engine | ModelManager) -> FastAPI:
         except TimeoutError as e:
             raise HTTPException(503, str(e))
 
-    async def run(engine, req: ChatRequest):
+    async def run(engine, req: ChatRequest, constraint=None):
         """Yield (text delta, stats), then (None, stats) when generation ends."""
         prompt = engine.render_chat([m.model_dump() for m in req.messages])
-        params = SamplingParams(req.max_tokens, req.temperature, req.top_p)
+        params = SamplingParams(req.max_tokens, req.temperature, req.top_p, constraint=constraint,
+                                lora=adapter(req.model))
         stats = GenStats()
         if hasattr(engine, "astream"):        # batch engine: native asyncio, no thread per request
             async for delta in engine.astream(prompt, params, stats):
@@ -202,13 +213,18 @@ def create_app(target: Engine | ModelManager) -> FastAPI:
     async def chat(req: ChatRequest):
         name = resolve(req.model)
         engine = await acquire(name)
+        try:                                   # validate before any response bytes are sent
+            constraint = from_response_format(req.response_format, engine.tokenizer, engine.default_stops)
+        except (ValueError, KeyError, TypeError) as e:
+            await manager.release(name)
+            raise HTTPException(400, f"bad response_format: {e}")
         cid, created = f"chatcmpl-{uuid.uuid4().hex[:24]}", int(time.time())
         base = {"id": cid, "created": created, "model": name}
 
         if not req.stream:
             parts, stats = [], None
             try:
-                async for delta, stats in run(engine, req):
+                async for delta, stats in run(engine, req, constraint):
                     if delta is not None:
                         parts.append(delta)
             finally:
@@ -235,7 +251,7 @@ def create_app(target: Engine | ModelManager) -> FastAPI:
             # event instead of serialising the whole chunk dict.
             head = json.dumps(chunk)[:-1] + ', "choices": [{"index": 0, "delta": {"content": '
             tail = '}, "finish_reason": null}]}\n\n'
-            async for delta, stats in run(engine, req):
+            async for delta, stats in run(engine, req, constraint):
                 if delta is None:
                     end = {"index": 0, "delta": {}, "finish_reason": stats.finish_reason}
                     yield f"data: {json.dumps({**chunk, 'choices': [end], 'usage': usage(stats)})}\n\n"
@@ -275,6 +291,10 @@ def main():
     ap.add_argument("--quant", choices=["none", "int8", "int4", "int4-all"], default="none",
                     help="weight-only quantisation (W8A16 / W4A16 with fused Triton kernels); "
                          "int4 keeps v_proj/down_proj in int8, int4-all does not")
+    ap.add_argument("--lora", action="append", default=[], metavar="NAME=PEFT_DIR",
+                    help="serve a LoRA adapter (repeatable); clients select it with model=NAME")
+    ap.add_argument("--kv-cache-dtype", choices=["auto", "int8"], default="auto",
+                    help="int8: store K/V as int8 with per-token scales (~1.9x the tokens per GB)")
     ap.add_argument("--kv-cache-gb", type=float, default=None, help="KV cache size (default: 60%% of free VRAM)")
     ap.add_argument("--serve", action="append", default=[], metavar="NAME=HF_ID[:QUANT]",
                     help="multi-model mode: repeatable, e.g. --serve qwen-3b=Qwen/Qwen2.5-3B-Instruct:int4; "
@@ -298,7 +318,8 @@ def main():
                              prefix_caching=not a.no_prefix_caching,
                              quant=a.quant, kv_cache_gb=a.kv_cache_gb,
                              graph_warmup_tokens=a.graph_warmup_tokens, overlap=not a.no_overlap,
-                             spec_tokens=a.spec_tokens)
+                             spec_tokens=a.spec_tokens, kv_dtype=a.kv_cache_dtype,
+                             lora_adapters=dict(x.split("=", 1) for x in a.lora) or None)
     uvicorn.run(create_app(engine), host=a.host, port=a.port)
 
 

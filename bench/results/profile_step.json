@@ -1,0 +1,22 @@
+{
+  "eager": {
+    "step_ms": 26.718772666666666,
+    "step_ms_unprofiled": 22.902492049999523,
+    "gpu_busy_frac": 0.30935495315540656,
+    "kernels_per_step": 455.0,
+    "launch_calls_per_step": 448.0
+  },
+  "graph": {
+    "step_ms": 8.335035333333334,
+    "step_ms_unprofiled": 8.294896300000687,
+    "gpu_busy_frac": 0.9696024084041055,
+    "kernels_per_step": 400.0,
+    "launch_calls_per_step": 1.0
+  },
+  "model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "batch": 16,
+  "context": 256,
+  "torch": "2.14.0+cu130",
+  "platform": "Linux-6.18.58.1-microsoft-standard-WSL2-x86_64-with-glibc2.43",
+  "note": "CUPTI kernel traces need Linux/WSL; Windows torch has none"
+}

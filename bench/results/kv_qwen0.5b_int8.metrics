@@ -1,0 +1,2 @@
+tensorline_kv_blocks_total{model="Qwen/Qwen2.5-0.5B-Instruct"} 5295
+tensorline_preemptions_total{model="Qwen/Qwen2.5-0.5B-Instruct"} 2

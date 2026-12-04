@@ -9,11 +9,14 @@ benchmark.
 
 > Status: **all five phases complete.** Everything below was measured on one RTX 3050 Laptop GPU (6 GB).
 
+![Live dashboard under load](docs/dashboard.gif)
+
 **Highlights**
 - **4.0× Ollama's throughput on long-context requests at 64 concurrency** (2,664 vs 672 tok/s; ~880-token unique prompts, 512 output tokens), faster even single-stream; 3.2× on short requests. Same model and GPU, run back to back.
 - **80× over naive one-at-a-time serving** at peak (15.8 → 1,259 tok/s, back to back), through a paged KV cache, continuous batching and CUDA graphs; later optimisations reach 2,487 tok/s.
 - **Serves a 3B model that does not fit in VRAM at fp16** (808 tok/s), using hand-written fused int4/int8 Triton kernels (int8: lossless perplexity).
-- **Correctness by differential testing**: the paged engine is token-identical to a reference engine under chunked prefill, preemption, prefix sharing and overlapped scheduling; 87 tests (the CPU subset runs in CI; GPU tests run locally).
+- **int8 KV cache at +0.07% perplexity** (per-channel K smoothing), +44% throughput when KV memory is the limit; **multi-LoRA** serving inside CUDA graphs; **JSON-schema constrained decoding**.
+- **Correctness by differential and property-based testing**: the paged engine is token-identical to a reference engine under chunked prefill, preemption, prefix sharing and overlapped scheduling; 87 tests (the CPU subset runs in CI; GPU tests run locally).
 
 ## Quickstart
 
@@ -374,7 +377,138 @@ simultaneous arrivals is admitted before any block has been published, so it get
 > run measured naive single-stream at 18.9 tok/s). Comparisons are therefore only made between
 > runs taken back to back, never across sessions.
 
+### Where the time goes: a decode step under the profiler
+
+![One decode step, eager vs CUDA graph, CPU launches and GPU kernels on one time axis](docs/timeline.svg)
+
+[`bench/profile_step.py`](bench/profile_step.py) traces three batch-16 decode steps (256-token
+context) with `torch.profiler` and CUPTI kernel timestamps. It runs under WSL2, because PyTorch on
+Windows records no GPU kernel timeline.
+
+| Batch-16 decode step | Kernels | Launch calls | GPU busy | Step time (unprofiled) |
+|---|---:|---:|---:|---:|
+| Eager | 455 | 448 | 26% | 22.9 ms |
+| **CUDA graph** | 400 | **1** | **97%** | **8.3 ms** (2.8×) |
+
+The picture shows why CUDA graphs matter at this model size. In eager mode the GPU kernels are
+thin slivers with gaps between them: the GPU spends three quarters of the step **waiting for
+Python to launch the next kernel**. A graph replay is one launch, after which the same kernels run
+back to back. ([raw](bench/results/profile_step.json))
+
+### int8 KV cache
+
+`--kv-cache-dtype int8` stores K and V as int8 with one fp16 scale per (token, KV head): 1.03 bytes
+per element instead of 2. The same memory therefore holds **1.94× the tokens**. Dequantisation
+happens inside the Triton paged-attention kernel as each tile is loaded.
+
+**Quality, and a fix found by measuring it.** Perplexity is measured *through the cache*:
+[`bench/kv_perplexity.py`](bench/kv_perplexity.py) feeds 80 WikiText-2 windows of 1,024 tokens in
+64-token chunks, so every chunk attends to K/V read back from the cache.
+
+| KV cache | Bytes/token | WikiText-2 ppl | vs fp16 |
+|---|---:|---:|---:|
+| fp16 | 12,288 | 15.000 | – |
+| int8, per-token scales | 6,336 | 15.525 | +3.5% |
+| **int8 + per-channel K smoothing** | **6,336** | **15.011** | **+0.07%** |
+
+Plain per-token int8 cost 3.5%. The reason is that Qwen2.5's keys have a few channels, driven by
+the `k_proj` bias, that are 10–100× larger than the rest. They set every token's scale, so the
+other channels lose precision. The fix is the SmoothQuant trick applied to the cache:
+- At load time, calibrate a per-channel factor *s = max|K|^½* (one forward pass on fixed random
+  tokens; the outliers come from the weights, not the input).
+- Store *K / s* in the cache.
+- Multiply the queries that read the cache by *s*. Since *(q·s)·(k/s) = q·k*, attention is
+  unchanged except for rounding.
+- Share *s* within each RoPE pair, because RoPE rotates a pair into itself.
+
+The kernel didn't need to change. ([raw](bench/results/kv_ppl_qwen0.5b.json))
+
+**Throughput when memory is the limit.** The test sets a fixed 0.5 GB KV budget, uses 64 clients
+with ~890-token unique prompts and 512 output tokens, and runs back to back
+(`RUNS="kv-auto kv-int8" bash bench/run_compare.sh`):
+
+| Concurrency | fp16 KV tok/s | **int8 KV tok/s** | fp16 TTFT p50 | **int8 TTFT p50** | Preemptions (fp16 → int8) |
+|---:|---:|---:|---:|---:|---|
+| 16 | **1,052** | 940 | **165 ms** | 187 ms | |
+| 32 | **1,705** | 1,634 | 340 ms | **322 ms** | |
+| 64 | 1,635 | **2,354 (+44%)** | 3.67 s | **0.64 s** | 63 → 2 |
+
+At 64 clients the fp16 cache (2,730 blocks) cannot hold every context. It thrashes: 63
+preemptions, each of which recomputes a whole prompt. The int8 cache (5,295 blocks) holds nearly
+all of them. When memory is *not* the limit (16 clients), dequantisation costs about 11%, so
+int8 KV is an opt-in flag rather than the default.
+([fp16](bench/results/kv_qwen0.5b_auto.json), [int8](bench/results/kv_qwen0.5b_int8.json))
+
+### Multi-LoRA serving
+
+```bash
+tensorline --lora pirate=adapters/pirate --lora french=adapters/french
+# then pick per request: "model": "pirate" | "french" | anything else = the base model
+```
+
+One copy of the base weights serves any number of LoRA adapters, **mixed freely within one
+batch**, as in S-LoRA and Punica ([`tensorline/lora.py`](tensorline/lora.py)). Each targeted
+linear layer keeps W and gets a stack of every adapter's A and B. Slot 0 is all zeros, which is
+the base model. Each token carries a slot index:
+- **Eager steps** group rows by adapter and run two small matmuls per adapter (SGMV-style).
+- **CUDA-graph steps** put the slot ids into the graph's input buffer, and each row gathers its
+  own A/B (BGMV-style). Shapes never change, so **one captured graph serves any mix of adapters**.
+- Different ranks are zero-padded to the largest.
+- The prefix cache is namespaced per adapter, because the same text has different K/V under
+  different adapters.
+
+Adapters load from the standard PEFT layout. The two demo adapters in [`adapters/`](adapters)
+(4 MB each) were trained here with [`bench/train_lora.py`](bench/train_lora.py) by
+**system-prompt distillation**:
+1. Tensorline serves the base model *with* a style system prompt to generate 600 answers.
+2. Answers where the 0.5B model ignored its system prompt are filtered out.
+3. A rank-16 LoRA learns to answer that way *without* the prompt.
+
+This takes about 3.5 minutes per adapter on the laptop GPU. Here is one batch with three adapters
+and two held-out questions (first words of each answer, greedy):
+
+| `model` | "How do I make tea?" | "What is a hash map?" |
+|---|---|---|
+| base | *Making tea is a simple process that involves several steps…* | *A hash map, also known as a hash table, is a data structure…* |
+| `pirate` | *Ahoy there, matey! To make tea, you'll need a teapot…* | *…It's like a magical treasure map where you can f…* |
+| `french` | *To make tea, you'll need a teapot, a teacup…* | *Un hash map, également appelé table hashée, est…* |
+
+A 0.5B base model limits how strong a persona can get. On 4 held-out questions, the pirate
+adapter showed its style 4/4 and the French adapter 3/4 (it answered the tea question in
+English). Correctness is checked separately with random adapters
+([`tests/test_lora.py`](tests/test_lora.py)). A batch mixing two adapters and the base model must
+equal three separate models with each adapter **merged into the weights**, under plain,
+chunked-prefill and preemption schedules. On the GPU, graph-decoded logits are compared with
+merged references within fp16 tolerance.
+
+### Structured output (JSON mode)
+
+```bash
+curl http://127.0.0.1:8000/v1/chat/completions -H "Content-Type: application/json" -d '{
+  "messages": [{"role": "user", "content": "Describe Paris."}],
+  "response_format": {"type": "json_schema", "json_schema": {"name": "city", "schema": {
+    "type": "object", "required": ["city", "population"],
+    "properties": {"city": {"type": "string"}, "population": {"type": "integer"}}}}}}'
+```
+
+`response_format` accepts `json_object` (any JSON object) or `json_schema`, using the subset real
+requests rely on: types, properties (closed), required, items and enum. A character-level JSON
+pushdown automaton ([`tensorline/constrain.py`](tensorline/constrain.py)) checks every candidate
+token's text before it can be sampled. Candidates are walked in logit order: top-32, then 512, then
+the whole vocabulary only if needed. For greedy decoding this is exactly the argmax over valid
+tokens. EOS is allowed only once the document is complete. Constrained requests skip the on-GPU
+argmax fast paths (overlap, speculation) but batch normally with everything else.
+
+Property-based tests generate random JSON documents and require the matcher to accept every
+one `json.dumps` can produce. Even a **random-weight** model is then forced to emit parseable,
+schema-valid JSON. The tests found two real bugs while this was being built:
+- `\u` escapes inside object keys were rejected.
+- A schema whose enum held only strings still let a `-` start a number, which is a dead end that
+  no continuation can complete.
+
 ## Architecture
+
+A walkthrough of one request through every component, with the reasoning behind each design choice: [`docs/DESIGN.md`](docs/DESIGN.md).
 
 ```
 client ──HTTP/SSE──▶ FastAPI (asyncio) ──▶ request thread ──submit──▶ waiting queue

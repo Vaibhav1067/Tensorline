@@ -1,0 +1,17 @@
+{
+  "peft_type": "LORA",
+  "base_model_name_or_path": "Qwen/Qwen2.5-0.5B-Instruct",
+  "r": 16,
+  "lora_alpha": 32,
+  "target_modules": [
+    "q_proj",
+    "k_proj",
+    "v_proj",
+    "o_proj"
+  ],
+  "task_type": "CAUSAL_LM",
+  "tensorline_style_prompt": "Tu es un assistant francophone. R\u00e9ponds toujours en fran\u00e7ais, m\u00eame si la question est en anglais.",
+  "tensorline_filter": "\\b(le|la|les|est|des|une|vous|pour|dans)\\b",
+  "examples": 317,
+  "epochs": 3
+}

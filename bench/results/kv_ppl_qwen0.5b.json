@@ -1,0 +1,27 @@
+{
+  "model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "window": 1024,
+  "chunk": 64,
+  "max_windows": 80,
+  "dataset": "wikitext-2-raw-v1/test",
+  "results": [
+    {
+      "kv_dtype": "auto",
+      "k_smoothing": false,
+      "ppl": 14.999958335502372,
+      "bytes_per_token": 12288.0
+    },
+    {
+      "kv_dtype": "int8",
+      "k_smoothing": false,
+      "ppl": 15.52525708237345,
+      "bytes_per_token": 6336.0
+    },
+    {
+      "kv_dtype": "int8",
+      "k_smoothing": true,
+      "ppl": 15.010923698160799,
+      "bytes_per_token": 6336.0
+    }
+  ]
+}

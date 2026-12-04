@@ -90,3 +90,14 @@ def test_oversized_request_errors_not_hangs():
     with pytest.raises(RuntimeError):
         list(eng.stream("one two three four five six seven eight nine ten",
                         SamplingParams(4, stop_token_ids=NO_STOP), GenStats()))
+
+
+def test_sequence_outgrowing_whole_cache_errors_not_livelocks():
+    """Regression (found by the Hypothesis workload test): a prompt that fits at admission but
+    whose generation outgrows the entire KV cache used to preempt itself and recompute forever."""
+    eng = BatchEngine(TINY, device="cpu", num_blocks=4, block_size=2, max_batched_tokens=3)
+    with pytest.raises(RuntimeError, match="outgrew"):
+        list(eng.stream("one two three", SamplingParams(20, stop_token_ids=NO_STOP), GenStats()))
+    assert eng.alloc.num_free == eng.alloc.num_blocks
+    text = "".join(eng.stream("hi", SamplingParams(2, stop_token_ids=NO_STOP), GenStats()))
+    assert text                                     # the engine is still serving

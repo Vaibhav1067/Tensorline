@@ -1,0 +1,44 @@
+{
+  "model": "Qwen/Qwen2.5-0.5B-Instruct",
+  "url": "http://127.0.0.1:8000",
+  "max_tokens": 512,
+  "shared_prefix_words": 0,
+  "results": [
+    {
+      "concurrency": 1,
+      "requests": 16,
+      "ttft_p50_ms": 78.06838700000185,
+      "ttft_p99_ms": 123.15507099999934,
+      "lat_p50_s": 4.023951291000003,
+      "lat_p99_s": 4.048055454,
+      "throughput_tok_s": 127.12945778700399,
+      "per_req_tok_s": 127.1303313924113,
+      "prompt_tokens_mean": 887.9375,
+      "cached_prompt_frac": 0.018019286267333005
+    },
+    {
+      "concurrency": 16,
+      "requests": 32,
+      "ttft_p50_ms": 153.3234519999951,
+      "ttft_p99_ms": 1097.5732579999972,
+      "lat_p50_s": 6.133913625000005,
+      "lat_p99_s": 7.466145447000002,
+      "throughput_tok_s": 1270.1819561351654,
+      "per_req_tok_s": 86.97523712865704,
+      "prompt_tokens_mean": 889.125,
+      "cached_prompt_frac": 0.03261633628567412
+    },
+    {
+      "concurrency": 64,
+      "requests": 128,
+      "ttft_p50_ms": 502.22939599998995,
+      "ttft_p99_ms": 4377.637385,
+      "lat_p50_s": 14.366555977000004,
+      "lat_p99_s": 17.946558728,
+      "throughput_tok_s": 2190.087036152597,
+      "per_req_tok_s": 35.4563758138755,
+      "prompt_tokens_mean": 888.5703125,
+      "cached_prompt_frac": 0.03305872319473874
+    }
+  ]
+}

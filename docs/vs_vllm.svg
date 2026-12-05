@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" width="720" height="360" role="img" aria-labelledby="t d" font-family="system-ui,-apple-system,Segoe UI,sans-serif">
+<title id="t">Tensorline vs vLLM 0.34 · short requests, both in WSL2</title>
+<desc id="d">Qwen2.5-0.5B on an RTX 3050 laptop GPU, both servers inside WSL2, back to back; ~30-token prompts, 128 output tokens.</desc>
+<style>.bg{fill:#fcfcfb}.ink{fill:#0b0b0b}.ink2{fill:#52514e}.grid{stroke:#e4e3df}.s0{stroke:#2a78d6;fill:#2a78d6}.s1{stroke:#eb6834;fill:#eb6834}.ln{fill:none;stroke-width:2}.mk{stroke:#fcfcfb;stroke-width:2}@media (prefers-color-scheme:dark){.bg{fill:#1a1a19}.ink{fill:#f0efec}.ink2{fill:#c3c2b7}.grid{stroke:#33332f}.mk{stroke:#1a1a19}.s0{stroke:#3987e5;fill:#3987e5}.s1{stroke:#d95926;fill:#d95926}}</style>
+<rect class="bg" width="720" height="360" rx="8"/>
+<text class="ink" x="64" y="26" font-size="15" font-weight="600">Tensorline vs vLLM 0.34 · short requests, both in WSL2</text>
+<line class="grid" x1="64" x2="510" y1="312.0" y2="312.0"/>
+<text class="ink2" x="56" y="316.0" font-size="11" text-anchor="end">0</text>
+<line class="grid" x1="64" x2="510" y1="246.0" y2="246.0"/>
+<text class="ink2" x="56" y="250.0" font-size="11" text-anchor="end">1,250</text>
+<line class="grid" x1="64" x2="510" y1="180.0" y2="180.0"/>
+<text class="ink2" x="56" y="184.0" font-size="11" text-anchor="end">2,500</text>
+<line class="grid" x1="64" x2="510" y1="114.0" y2="114.0"/>
+<text class="ink2" x="56" y="118.0" font-size="11" text-anchor="end">3,750</text>
+<line class="grid" x1="64" x2="510" y1="48.0" y2="48.0"/>
+<text class="ink2" x="56" y="52.0" font-size="11" text-anchor="end">5,000</text>
+<text class="ink2" x="64.0" y="330" font-size="11" text-anchor="middle">1</text>
+<text class="ink2" x="212.7" y="330" font-size="11" text-anchor="middle">4</text>
+<text class="ink2" x="361.3" y="330" font-size="11" text-anchor="middle">16</text>
+<text class="ink2" x="510.0" y="330" font-size="11" text-anchor="middle">64</text>
+<text class="ink2" x="287.0" y="350" font-size="11" text-anchor="middle">concurrent requests · output tokens/s</text>
+<path class="ln s0" d="M64.0,304.9 L212.7,289.3 L361.3,244.8 L510.0,151.4"/>
+<circle class="mk s0" cx="64.0" cy="304.9" r="4.5"><title>Tensorline: 134 tok/s at 1 concurrent</title></circle>
+<circle class="mk s0" cx="212.7" cy="289.3" r="4.5"><title>Tensorline: 429 tok/s at 4 concurrent</title></circle>
+<circle class="mk s0" cx="361.3" cy="244.8" r="4.5"><title>Tensorline: 1,273 tok/s at 16 concurrent</title></circle>
+<circle class="mk s0" cx="510.0" cy="151.4" r="4.5"><title>Tensorline: 3,042 tok/s at 64 concurrent</title></circle>
+<path class="ln s1" d="M64.0,304.9 L212.7,287.3 L361.3,236.6 L510.0,98.3"/>
+<circle class="mk s1" cx="64.0" cy="304.9" r="4.5"><title>vLLM: 135 tok/s at 1 concurrent</title></circle>
+<circle class="mk s1" cx="212.7" cy="287.3" r="4.5"><title>vLLM: 468 tok/s at 4 concurrent</title></circle>
+<circle class="mk s1" cx="361.3" cy="236.6" r="4.5"><title>vLLM: 1,427 tok/s at 16 concurrent</title></circle>
+<circle class="mk s1" cx="510.0" cy="98.3" r="4.5"><title>vLLM: 4,047 tok/s at 64 concurrent</title></circle>
+<circle class="s1" cx="524" cy="98.3" r="4"/>
+<text class="ink" x="534" y="102.3" font-size="12">vLLM · 4,047</text>
+<circle class="s0" cx="524" cy="151.4" r="4"/>
+<text class="ink" x="534" y="155.4" font-size="12">Tensorline · 3,042</text>
+</svg>

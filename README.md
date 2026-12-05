@@ -5,18 +5,18 @@ models behind an OpenAI-compatible API, and is built up phase by phase toward co
 a paged KV cache, quantisation and multi-model serving, with every claim backed by a reproducible
 benchmark.
 
-[![ci](https://github.com/tzar-beep/Tensorline/actions/workflows/ci.yml/badge.svg)](https://github.com/tzar-beep/Tensorline/actions/workflows/ci.yml)
+[![ci](https://github.com/Vaibhav1067/Tensorline/actions/workflows/ci.yml/badge.svg)](https://github.com/Vaibhav1067/Tensorline/actions/workflows/ci.yml)
 
-> Status: **all five phases complete.** Everything below was measured on one RTX 3050 Laptop GPU (6 GB).
+> Status: **all five planned phases complete, plus a sixth (see Roadmap).** Everything below was measured on one RTX 3050 Laptop GPU (6 GB).
 
 ![Live dashboard under load](docs/dashboard.gif)
 
 **Highlights**
-- **4.0× Ollama's throughput on long-context requests at 64 concurrency** (2,664 vs 672 tok/s; ~880-token unique prompts, 512 output tokens), faster even single-stream; 3.2× on short requests. Same model and GPU, run back to back.
+- **75–99% of vLLM 0.34's throughput** on the same GPU (same OS: both in WSL2), with lower median TTFT on long prompts; and **4.0× Ollama's throughput on long-context requests at 64 concurrency** (2,664 vs 672 tok/s; ~880-token unique prompts, 512 output tokens), faster even single-stream; 3.2× on short requests. Same model and GPU, run back to back.
 - **80× over naive one-at-a-time serving** at peak (15.8 → 1,259 tok/s, back to back), through a paged KV cache, continuous batching and CUDA graphs; later optimisations reach 2,487 tok/s.
 - **Serves a 3B model that does not fit in VRAM at fp16** (808 tok/s), using hand-written fused int4/int8 Triton kernels (int8: lossless perplexity).
 - **int8 KV cache at +0.07% perplexity** (per-channel K smoothing), +44% throughput when KV memory is the limit; **multi-LoRA** serving inside CUDA graphs; **JSON-schema constrained decoding**.
-- **Correctness by differential and property-based testing**: the paged engine is token-identical to a reference engine under chunked prefill, preemption, prefix sharing and overlapped scheduling; 87 tests (the CPU subset runs in CI; GPU tests run locally).
+- **Correctness by differential and property-based testing**: the paged engine is token-identical to a reference engine under chunked prefill, preemption, prefix sharing and overlapped scheduling, and Hypothesis-generated random workloads found and pinned down a scheduler livelock; 138 tests (the CPU subset runs in CI; GPU tests run locally).
 
 ## Quickstart
 
@@ -28,6 +28,8 @@ tensorline --model Qwen/Qwen2.5-0.5B-Instruct          # serves on http://127.0.
 tensorline --engine naive                               # Phase 1 one-at-a-time baseline
 tensorline --model Qwen/Qwen2.5-1.5B-Instruct --quant int4      # fused W4A16 kernels
 tensorline --serve small=Qwen/Qwen2.5-0.5B-Instruct --serve big=Qwen/Qwen2.5-1.5B-Instruct:int4  # multi-model
+tensorline --kv-cache-dtype int8                        # int8 KV cache: ~1.9x the tokens per GB
+tensorline --lora pirate=adapters/pirate --lora french=adapters/french   # multi-LoRA: "model": "pirate"
 ```
 
 Open `http://127.0.0.1:8000/` for the live dashboard. Defaults: CUDA graphs (pre-captured to
@@ -39,7 +41,8 @@ curl http://127.0.0.1:8000/v1/chat/completions -H "Content-Type: application/jso
   -d '{"messages":[{"role":"user","content":"Hello!"}],"stream":true}'
 ```
 
-Any OpenAI client works: `OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="x")`.
+Any OpenAI client works: `OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="x")`, including
+`response_format` for JSON mode (see [Structured output](#structured-output-json-mode)).
 
 ## Benchmarks
 
@@ -153,7 +156,51 @@ a 2,048-token-per-step prefill budget, so the last arrivals wait several steps. 
 > empty (6 MiB) before and after, and the engine warns when its KV cache cannot hold a modest
 > batch. The table above is from a clean final run, after every optimisation in this README
 > (fused kernels, batched prefill, startup CUDA-graph capture).
-vLLM is not compared: it does not support native Windows.
+
+### vs vLLM
+
+![Tensorline vs vLLM](docs/vs_vllm.svg)
+
+vLLM does not run on native Windows, so this comparison runs **both** servers inside WSL2 Ubuntu,
+using the same GPU, the same Python environment (vLLM's own torch 2.14 / Triton 3.8), the same
+model and the same load generator, back to back
+([`bench/run_vs_vllm.sh`](bench/run_vs_vllm.sh)). vLLM 0.34 runs with its defaults: V1 engine,
+`torch.compile`, full + piecewise CUDA graphs, chunked prefill and prefix caching, with 75% of GPU
+memory. Tensorline runs with its defaults. One difference: vLLM loads Qwen's default bf16,
+Tensorline fp16. Both are 2 bytes and run on the same tensor cores.
+
+**Short requests** (~30-token prompts, 128 output tokens):
+
+| Concurrency | vLLM tok/s | Tensorline tok/s | Tensorline / vLLM | vLLM TTFT p50 | Tensorline TTFT p50 |
+|---:|---:|---:|---:|---:|---:|
+| 1  | 134.7 | 133.6 | 99% | 22 ms | 32 ms |
+| 4  | 467.8 | 429.5 | 92% | 34 ms | 55 ms |
+| 16 | 1,427.1 | 1,273.4 | 89% | 78 ms | 147 ms |
+| 64 | 4,047.3 | 3,042.1 | 75% | 171 ms | 403 ms |
+
+**Long-context requests** (unique ~890-token prompts, 512 output tokens,
+`LEVELS="1 16 64" BENCH_ARGS="--prompt-words 800 --max-tokens 512" SUFFIX=_heavy TL_ARGS="--graph-warmup-tokens 2048"`):
+
+| Concurrency | vLLM tok/s | Tensorline tok/s | Tensorline / vLLM | vLLM TTFT p50 | Tensorline TTFT p50 |
+|---:|---:|---:|---:|---:|---:|
+| 1  | 134.3 | 127.1 | 95% | 69 ms | 78 ms |
+| 16 | 1,411.6 | 1,270.2 | 90% | 443 ms | **153 ms** |
+| 64 | 2,678.5 | 2,190.1 | 82% | 1,284 ms | **502 ms** |
+
+([short](bench/results/vs_vllm_tensorline.json) vs [vLLM](bench/results/vs_vllm_vllm.json);
+[long](bench/results/vs_vllm_tensorline_heavy.json) vs [vLLM](bench/results/vs_vllm_vllm_heavy.json).)
+
+Tensorline matches vLLM single-stream and reaches **75–92% of its throughput under load**. The gap
+grows with concurrency, which is where host-side overhead shows up. vLLM's per-step scheduling,
+sampling and detokenisation are more optimised (detokenisation runs in a separate process), and
+its decode attention uses FlashAttention/FlashInfer kernels rather than a hand-written Triton
+kernel. On long prompts Tensorline has the *lower* median TTFT at 16 and 64 clients (2.5–2.9×),
+most likely because its 2,048-token per-step prefill budget admits more new prompts per step
+(not profiled). vLLM in turn has the better p99 and throughput.
+
+These WSL numbers are not directly comparable with the native-Windows tables above. Tensorline
+itself is slower under WSL2 with that torch build (e.g. 2,190 vs 2,664 tok/s on the long-context
+workload at 64 clients).
 
 ### Dashboard
 
@@ -387,11 +434,11 @@ Windows records no GPU kernel timeline.
 
 | Batch-16 decode step | Kernels | Launch calls | GPU busy | Step time (unprofiled) |
 |---|---:|---:|---:|---:|
-| Eager | 455 | 448 | 26% | 22.9 ms |
+| Eager | 455 | 448 | 31% | 22.9 ms |
 | **CUDA graph** | 400 | **1** | **97%** | **8.3 ms** (2.8×) |
 
 The picture shows why CUDA graphs matter at this model size. In eager mode the GPU kernels are
-thin slivers with gaps between them: the GPU spends three quarters of the step **waiting for
+thin slivers with gaps between them: the GPU spends about 70% of the step **waiting for
 Python to launch the next kernel**. A graph replay is one launch, after which the same kernels run
 back to back. ([raw](bench/results/profile_step.json))
 
@@ -600,7 +647,21 @@ Correctness is checked by **differential testing** against reference implementat
   never evicted, a single load under concurrent requests, over-budget rejection, HTTP
   routing/admin; on GPU, load/unload cycles return VRAM to baseline and the estimate matches the
   measured footprint within 15%;
-- API tests: OpenAI response shape, and streamed output identical to non-streamed output.
+- API tests: OpenAI response shape, and streamed output identical to non-streamed output;
+- **property-based** ([`tests/test_properties.py`](tests/test_properties.py), [Hypothesis](https://hypothesis.works)):
+  the block allocator runs as a state machine against a reference model over random
+  allocate/free/lookup/register sequences, and the engine runs random workloads under random
+  configs (2–16-token blocks, 3-token step budgets, 1–8 sequence caps, prefix caching on/off,
+  clients disconnecting mid-stream). Every request that is not aborted must equal the naive
+  engine's output, and no block may leak. It found a real bug: a request that fits at admission
+  but outgrows the *whole* KV cache while generating used to preempt itself, recompute and loop
+  forever (27k steps, no progress). It now fails with an error, with a regression test;
+- int8 KV ([`tests/test_kv_int8.py`](tests/test_kv_int8.py)): round-trip error bound, Triton
+  in-kernel dequantisation vs the torch path, and greedy agreement with the fp16 cache on Qwen;
+- LoRA ([`tests/test_lora.py`](tests/test_lora.py)) and structured output
+  ([`tests/test_constrain.py`](tests/test_constrain.py)): see their sections above;
+- a GPU leak test caught 8 MiB of cuBLAS workspace leaking per model load (one per CUDA-graph
+  capture stream); all engines now share one process-wide capture stream.
 
 ## Roadmap
 
@@ -618,12 +679,18 @@ Each phase shipped finished and demoable, with benchmark numbers, before the nex
    multi-model manager with VRAM budgeting, LRU eviction and verified leak-free unloading.
 4. **Benchmark harness** ✅: an OpenAI-compatible streaming load generator (TTFT, p50/p99, tok/s
    vs concurrency, cache hits), back-to-back comparison scripts, perplexity evaluation, and a
-   comparison against Ollama. vLLM is skipped because it does not run natively on Windows.
+   comparisons against Ollama and vLLM (vLLM inside WSL2, where Tensorline runs too, same OS and GPU).
 5. **Production polish** ✅: Prometheus `/metrics`, a live dashboard website, Docker, GitHub
    Actions CI, and README charts.
 
-**Possible next steps:** draft-model speculative decoding (for open-ended text), and split-K (FlashDecoding-style) parallelism
-in the paged-attention kernel for long contexts at small batch sizes.
+6. **Beyond the plan** ✅: an int8 KV cache with calibrated per-channel K smoothing, multi-LoRA
+   serving inside CUDA graphs, JSON-schema constrained decoding, property-based tests, a
+   profiler timeline of the decode step, a vLLM comparison, and [`docs/DESIGN.md`](docs/DESIGN.md).
+
+**Possible next steps:** closing the gap to vLLM at high concurrency (FlashInfer-style batched
+decode attention, a C++/CUDA sampler to cut per-step host work), draft-model speculative
+decoding for open-ended text, and split-K (FlashDecoding-style) parallelism in the
+paged-attention kernel for long contexts at small batch sizes.
 
 ## Stack: what and why
 

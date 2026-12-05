@@ -1,6 +1,6 @@
 """Render README charts as standalone SVG from bench/results/*.json (no plotting dependency).
 
-    python bench/plot.py      -> docs/throughput.svg, docs/vs_ollama.svg, docs/vs_ollama_long.svg
+    python bench/plot.py      -> docs/throughput.svg, docs/vs_ollama*.svg, docs/vs_vllm.svg
 """
 import json
 import math
@@ -84,4 +84,8 @@ if __name__ == "__main__":
                "Same model and GPU, back to back; unique ~880-token prompts, 512 output tokens.",
                [("Tensorline", BLUE, load("vs_tensorline_heavy.json")),
                 ("Ollama (16 slots)", ORANGE, load("vs_ollama_p16_heavy.json"))])
-    print("wrote docs/throughput.svg, docs/vs_ollama.svg, docs/vs_ollama_long.svg")
+    line_chart(os.path.join(docs, "vs_vllm.svg"), "Tensorline vs vLLM 0.34 · short requests, both in WSL2",
+               "Qwen2.5-0.5B on an RTX 3050 laptop GPU, both servers inside WSL2, back to back; ~30-token prompts, "
+               "128 output tokens.",
+               [("Tensorline", BLUE, load("vs_vllm_tensorline.json")), ("vLLM", ORANGE, load("vs_vllm_vllm.json"))])
+    print("wrote docs/throughput.svg, docs/vs_ollama.svg, docs/vs_ollama_long.svg, docs/vs_vllm.svg")

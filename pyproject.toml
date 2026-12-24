@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "A from-scratch LLM inference and serving engine: continuous batching, paged KV cache, OpenAI-compatible API."
 requires-python = ">=3.10"
 readme = "README.md"
+license = "MIT"
 dependencies = [
   "torch>=2.3",
   "transformers>=4.44",

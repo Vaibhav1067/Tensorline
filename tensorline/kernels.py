@@ -23,6 +23,10 @@ try:
     _OK = torch.cuda.is_available() and torch.cuda.device_count() > 0
 except Exception:  # pragma: no cover - CPU-only installs
     _OK = False
+    if torch.cuda.is_available():
+        import warnings
+        warnings.warn("CUDA is available but Triton is not: falling back to much slower attention and "
+                      "quantised layers. Install `triton` (Linux) or `triton-windows`.", stacklevel=2)
 
 
 def available() -> bool:

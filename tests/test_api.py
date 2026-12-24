@@ -89,3 +89,9 @@ def test_prompt_too_long_is_a_400_even_when_streaming(batch_client, batch, strea
     r = batch_client.post("/v1/chat/completions", json=body(messages=long, stream=stream))
     assert r.status_code == 400 and "max_model_len" in r.json()["detail"]
     assert not batch.waiting and not batch.running
+
+
+def test_max_completion_tokens(client):
+    """Current OpenAI clients send max_completion_tokens; it used to be ignored (128 tokens came back)."""
+    r = client.post("/v1/chat/completions", json={"messages": body()["messages"], "max_completion_tokens": 3})
+    assert r.json()["usage"]["completion_tokens"] <= 3

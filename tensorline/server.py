@@ -39,7 +39,8 @@ BURST_TOPICS = ["hash maps", "TCP vs UDP", "Raft consensus", "paged attention", 
 class ChatRequest(BaseModel):
     model: Optional[str] = None
     messages: list[Message] = Field(min_length=1)
-    max_tokens: int = Field(128, ge=1)
+    max_tokens: Optional[int] = Field(None, ge=1)
+    max_completion_tokens: Optional[int] = Field(None, ge=1)   # OpenAI's newer name for it
     temperature: float = Field(0.0, ge=0, allow_inf_nan=False)
     top_p: float = Field(1.0, ge=0, le=1)
     stop: str | list[str] | None = None
@@ -176,7 +177,7 @@ def create_app(target: Engine | ModelManager) -> FastAPI:
     def start(engine, req: ChatRequest, constraint=None):
         """Submit the request. Returns (async iterator of text deltas, stats filled in as it runs)."""
         prompt = engine.render_chat([m.model_dump() for m in req.messages])
-        params = SamplingParams(req.max_tokens, req.temperature, req.top_p, constraint=constraint,
+        params = SamplingParams(req.max_completion_tokens or req.max_tokens or 128, req.temperature, req.top_p, constraint=constraint,
                                 lora=adapter(req.model),
                                 stop=tuple(s for s in ([req.stop] if isinstance(req.stop, str) else req.stop or []) if s))
         stats = GenStats()

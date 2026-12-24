@@ -26,7 +26,14 @@ Correctness is checked by **differential testing** against reference implementat
   never evicted, a single load under concurrent requests, over-budget rejection, HTTP
   routing/admin; on GPU, load/unload cycles return VRAM to baseline and the estimate matches the
   measured footprint within 15%;
-- API tests: OpenAI response shape, and streamed output identical to non-streamed output;
+- API tests: OpenAI response shape, streamed output identical to non-streamed output, invalid and
+  over-long requests rejected before a stream starts, errors after that reported in-band, and
+  API-key auth;
+- stop strings ([`tests/test_stop.py`](https://github.com/Vaibhav1067/Tensorline/blob/main/tests/test_stop.py)): Hypothesis splits random text into
+  random deltas, and the streaming matcher must cut exactly where a character-by-character
+  reference does;
+- fault isolation: a request whose sampler raises gets its own error, and everything batched with
+  it still matches the naive engine. (`top_p=0` used to raise there and fail every request in flight);
 - **property-based** ([`tests/test_properties.py`](https://github.com/Vaibhav1067/Tensorline/blob/main/tests/test_properties.py), [Hypothesis](https://hypothesis.works)):
   the block allocator runs as a state machine against a reference model over random
   allocate/free/lookup/register sequences, and the engine runs random workloads under random

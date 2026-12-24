@@ -207,7 +207,9 @@ iteration the scheduler frees its blocks.
 
 ## 10. Failure handling
 
-- **Scheduler crash.** Any exception inside a scheduler iteration fails every in-flight request
+- **Bad request.** An error while sampling one sequence (a broken constraint, impossible sampling
+  parameters) ends that sequence only; the rest of the batch carries on.
+- **Scheduler crash.** Any other exception inside a scheduler iteration fails every in-flight request
   with that error, rather than leaving clients hanging. It also frees their blocks.
 - **Unload.** `shutdown()` stops the thread, fails queued requests, and drops every GPU tensor.
   A GPU test checks that VRAM returns to baseline across load/unload cycles.

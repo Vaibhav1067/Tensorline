@@ -8,8 +8,8 @@ import os
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 RES = os.path.join(ROOT, "bench", "results")
-# Validated categorical slots (light, dark): 1 blue, 2 orange, 3 aqua.
-BLUE, ORANGE, AQUA = ("#2a78d6", "#3987e5"), ("#eb6834", "#d95926"), ("#1baf7a", "#199e70")
+# Categorical slots (light, dark). The finished Tensorline is INK in every chart.
+INK, ORANGE, AQUA = ("#3b3a37", "#dddbd3"), ("#eb6834", "#d95926"), ("#1baf7a", "#199e70")
 
 
 def load(fn):
@@ -75,17 +75,17 @@ if __name__ == "__main__":
     line_chart(os.path.join(docs, "throughput.svg"), "Phase 1 → Phase 2: output tok/s vs concurrent requests",
                "Qwen2.5-0.5B on an RTX 3050 laptop GPU: naive one-at-a-time serving vs continuous batching vs "
                "batching with CUDA graphs (historical back-to-back run).",
-               [("Naive (Phase 1)", BLUE, load("naive.json")), ("Continuous batching", ORANGE, load("eager.json")),
-                ("+ CUDA graphs", AQUA, load("graphs.json"))])
+               [("Naive (Phase 1)", AQUA, load("naive.json")), ("Continuous batching", ORANGE, load("eager.json")),
+                ("+ CUDA graphs", INK, load("graphs.json"))])
     line_chart(os.path.join(docs, "vs_ollama.svg"), "Tensorline vs Ollama · short requests",
                "Same model (Qwen2.5-0.5B fp16), same GPU, back to back; ~30-token prompts, 128 output tokens.",
-               [("Tensorline", BLUE, load("vs_tensorline.json")), ("Ollama (16 slots)", ORANGE, load("vs_ollama_p16.json"))])
+               [("Tensorline", INK, load("vs_tensorline.json")), ("Ollama (16 slots)", ORANGE, load("vs_ollama_p16.json"))])
     line_chart(os.path.join(docs, "vs_ollama_long.svg"), "Tensorline vs Ollama · long-context requests",
                "Same model and GPU, back to back; unique ~880-token prompts, 512 output tokens.",
-               [("Tensorline", BLUE, load("vs_tensorline_heavy.json")),
+               [("Tensorline", INK, load("vs_tensorline_heavy.json")),
                 ("Ollama (16 slots)", ORANGE, load("vs_ollama_p16_heavy.json"))])
     line_chart(os.path.join(docs, "vs_vllm.svg"), "Tensorline vs vLLM 0.34 · short requests, both in WSL2",
                "Qwen2.5-0.5B on an RTX 3050 laptop GPU, both servers inside WSL2, back to back; ~30-token prompts, "
                "128 output tokens.",
-               [("Tensorline", BLUE, load("vs_vllm_tensorline.json")), ("vLLM", ORANGE, load("vs_vllm_vllm.json"))])
+               [("Tensorline", INK, load("vs_vllm_tensorline.json")), ("vLLM", ORANGE, load("vs_vllm_vllm.json"))])
     print("wrote docs/throughput.svg, docs/vs_ollama.svg, docs/vs_ollama_long.svg, docs/vs_vllm.svg")

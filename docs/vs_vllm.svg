@@ -1,7 +1,7 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 360" width="720" height="360" role="img" aria-labelledby="t d" font-family="system-ui,-apple-system,Segoe UI,sans-serif">
 <title id="t">Tensorline vs vLLM 0.34 · short requests, both in WSL2</title>
 <desc id="d">Qwen2.5-0.5B on an RTX 3050 laptop GPU, both servers inside WSL2, back to back; ~30-token prompts, 128 output tokens.</desc>
-<style>.bg{fill:#fcfcfb}.ink{fill:#0b0b0b}.ink2{fill:#52514e}.grid{stroke:#e4e3df}.s0{stroke:#2a78d6;fill:#2a78d6}.s1{stroke:#eb6834;fill:#eb6834}.ln{fill:none;stroke-width:2}.mk{stroke:#fcfcfb;stroke-width:2}@media (prefers-color-scheme:dark){.bg{fill:#1a1a19}.ink{fill:#f0efec}.ink2{fill:#c3c2b7}.grid{stroke:#33332f}.mk{stroke:#1a1a19}.s0{stroke:#3987e5;fill:#3987e5}.s1{stroke:#d95926;fill:#d95926}}</style>
+<style>.bg{fill:#fcfcfb}.ink{fill:#0b0b0b}.ink2{fill:#52514e}.grid{stroke:#e4e3df}.s0{stroke:#3b3a37;fill:#3b3a37}.s1{stroke:#eb6834;fill:#eb6834}.ln{fill:none;stroke-width:2}.mk{stroke:#fcfcfb;stroke-width:2}@media (prefers-color-scheme:dark){.bg{fill:#1a1a19}.ink{fill:#f0efec}.ink2{fill:#c3c2b7}.grid{stroke:#33332f}.mk{stroke:#1a1a19}.s0{stroke:#dddbd3;fill:#dddbd3}.s1{stroke:#d95926;fill:#d95926}}</style>
 <rect class="bg" width="720" height="360" rx="8"/>
 <text class="ink" x="64" y="26" font-size="15" font-weight="600">Tensorline vs vLLM 0.34 · short requests, both in WSL2</text>
 <line class="grid" x1="64" x2="510" y1="312.0" y2="312.0"/>

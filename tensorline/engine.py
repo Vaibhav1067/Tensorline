@@ -55,6 +55,7 @@ def sample(logits: torch.Tensor, p: SamplingParams) -> int:
     if p.top_p < 1.0:
         sorted_p, idx = torch.sort(probs, descending=True)
         keep = torch.cumsum(sorted_p, dim=-1) - sorted_p < p.top_p
+        keep[0] = True                     # top_p=0 means "only the most likely token"
         sorted_p = sorted_p * keep
         return int(idx[torch.multinomial(sorted_p / sorted_p.sum(), 1)])
     return int(torch.multinomial(probs, 1))

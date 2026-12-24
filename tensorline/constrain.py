@@ -339,6 +339,7 @@ class JsonConstraint:
             probs = torch.softmax(vals / temperature, dim=-1)
             if top_p < 1.0:
                 keep = torch.cumsum(probs, -1) - probs < top_p
+                keep[0] = True
                 probs = probs * keep
             tok = int(idx[torch.multinomial(probs / probs.sum(), 1)])
         self.advance(tok)

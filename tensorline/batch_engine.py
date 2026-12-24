@@ -219,11 +219,14 @@ class BatchEngine(Engine):
         finally:
             self.abort(seq)
 
-    async def astream(self, prompt: str, params: SamplingParams, stats: GenStats) -> AsyncIterator[str]:
-        """Async generator of text deltas, with no per-request thread. Tokens that arrive while
-        the consumer is busy are coalesced into one delta, so a slow client costs one event per
-        wakeup rather than one per token."""
-        seq = self._submit(prompt, params, stats, _Sink(asyncio.get_running_loop()))
+    def astream(self, prompt: str, params: SamplingParams, stats: GenStats) -> AsyncIterator[str]:
+        """Async generator of text deltas, with no per-request thread. Submits immediately, so a
+        request that can't run raises here, before the caller has sent any response bytes."""
+        return self._consume(self._submit(prompt, params, stats, _Sink(asyncio.get_running_loop())), params)
+
+    async def _consume(self, seq: Sequence, params: SamplingParams) -> AsyncIterator[str]:
+        """Tokens that arrive while the consumer is busy are coalesced into one delta, so a slow
+        client costs one event per wakeup rather than one per token."""
         q, detok, cut = seq.out.q, IncrementalDetokenizer(self.tokenizer), StopStrings(params.stop)
         try:
             while True:

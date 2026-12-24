@@ -13,7 +13,8 @@ from typing import Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
-from pydantic import BaseModel
+from jinja2 import TemplateError
+from pydantic import BaseModel, Field
 
 from .constrain import from_response_format
 from .engine import Engine, GenStats, SamplingParams
@@ -37,10 +38,10 @@ BURST_TOPICS = ["hash maps", "TCP vs UDP", "Raft consensus", "paged attention", 
 
 class ChatRequest(BaseModel):
     model: Optional[str] = None
-    messages: list[Message]
-    max_tokens: int = 128
-    temperature: float = 0.0
-    top_p: float = 1.0
+    messages: list[Message] = Field(min_length=1)
+    max_tokens: int = Field(128, ge=1)
+    temperature: float = Field(0.0, ge=0, allow_inf_nan=False)
+    top_p: float = Field(1.0, ge=0, le=1)
     stop: str | list[str] | None = None
     stream: bool = False
     response_format: Optional[dict] = None   # {"type": "json_object" | "json_schema", ...}
@@ -172,19 +173,19 @@ def create_app(target: Engine | ModelManager) -> FastAPI:
         except TimeoutError as e:
             raise HTTPException(503, str(e))
 
-    async def run(engine, req: ChatRequest, constraint=None):
-        """Yield (text delta, stats), then (None, stats) when generation ends."""
+    def start(engine, req: ChatRequest, constraint=None):
+        """Submit the request. Returns (async iterator of text deltas, stats filled in as it runs)."""
         prompt = engine.render_chat([m.model_dump() for m in req.messages])
         params = SamplingParams(req.max_tokens, req.temperature, req.top_p, constraint=constraint,
                                 lora=adapter(req.model),
                                 stop=tuple(s for s in ([req.stop] if isinstance(req.stop, str) else req.stop or []) if s))
         stats = GenStats()
         if hasattr(engine, "astream"):        # batch engine: native asyncio, no thread per request
-            async for delta in engine.astream(prompt, params, stats):
-                yield delta, stats
-            yield None, stats
-            return
-        # naive engine: run its blocking generator in a worker thread, bridge through a queue
+            return engine.astream(prompt, params, stats), stats
+        return bridge(engine, prompt, params, stats), stats
+
+    async def bridge(engine, prompt, params, stats):
+        """Naive engine: run its blocking generator in a worker thread, bridged through a queue."""
         loop = asyncio.get_running_loop()
         q: asyncio.Queue = asyncio.Queue()
 
@@ -200,8 +201,7 @@ def create_app(target: Engine | ModelManager) -> FastAPI:
         while (item := await q.get()) is not None:
             if isinstance(item, Exception):
                 raise item
-            yield item, stats
-        yield None, stats
+            yield item
 
     def usage(s: GenStats):
         return {
@@ -220,15 +220,17 @@ def create_app(target: Engine | ModelManager) -> FastAPI:
         except (ValueError, KeyError, TypeError) as e:
             await manager.release(name)
             raise HTTPException(400, f"bad response_format: {e}")
+        try:
+            deltas, stats = start(engine, req, constraint)
+        except (ValueError, TemplateError) as e:   # prompt too long, roles the chat template rejects
+            await manager.release(name)
+            raise HTTPException(400, str(e))
         cid, created = f"chatcmpl-{uuid.uuid4().hex[:24]}", int(time.time())
         base = {"id": cid, "created": created, "model": name}
 
         if not req.stream:
-            parts, stats = [], None
             try:
-                async for delta, stats in run(engine, req, constraint):
-                    if delta is not None:
-                        parts.append(delta)
+                parts = [delta async for delta in deltas]
             finally:
                 await manager.release(name)
             return {
@@ -253,12 +255,10 @@ def create_app(target: Engine | ModelManager) -> FastAPI:
             # event instead of serialising the whole chunk dict.
             head = json.dumps(chunk)[:-1] + ', "choices": [{"index": 0, "delta": {"content": '
             tail = '}, "finish_reason": null}]}\n\n'
-            async for delta, stats in run(engine, req, constraint):
-                if delta is None:
-                    end = {"index": 0, "delta": {}, "finish_reason": stats.finish_reason}
-                    yield f"data: {json.dumps({**chunk, 'choices': [end], 'usage': usage(stats)})}\n\n"
-                else:
-                    yield "data: " + head + json.dumps(delta) + tail
+            async for delta in deltas:
+                yield "data: " + head + json.dumps(delta) + tail
+            end = {"index": 0, "delta": {}, "finish_reason": stats.finish_reason}
+            yield f"data: {json.dumps({**chunk, 'choices': [end], 'usage': usage(stats)})}\n\n"
             yield "data: [DONE]\n\n"
 
         return StreamingResponse(sse(), media_type="text/event-stream")

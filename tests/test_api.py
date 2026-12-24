@@ -4,6 +4,7 @@ import json
 import pytest
 from fastapi.testclient import TestClient
 
+from tensorline.batch_engine import BatchEngine
 from tensorline.engine import Engine, GenStats, SamplingParams
 from tensorline.server import create_app
 
@@ -64,3 +65,27 @@ def test_kv_cache_decode_matches_hf_generate(engine):
     ref_text = engine.tokenizer.decode(ref[0, ids.shape[1]:], skip_special_tokens=True)
     assert ours == ref_text
     assert stats.completion_tokens == 12 and stats.ttft_s > 0
+
+
+@pytest.fixture(scope="module")
+def batch():
+    return BatchEngine(TINY, device="cpu", num_blocks=64, max_num_seqs=4, max_model_len=64)
+
+
+@pytest.fixture(scope="module")
+def batch_client(batch):
+    return TestClient(create_app(batch), raise_server_exceptions=False)
+
+
+@pytest.mark.parametrize("bad", [{"messages": []}, {"max_tokens": 0}, {"temperature": -1}, {"top_p": 1.5}])
+def test_invalid_parameters_are_rejected(batch_client, bad):
+    assert batch_client.post("/v1/chat/completions", json=body(**bad)).status_code == 422
+
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_prompt_too_long_is_a_400_even_when_streaming(batch_client, batch, stream):
+    """A stream that already sent 200 can't report this, so it must be caught before it starts."""
+    long = [{"role": "user", "content": "hello " * 200}]
+    r = batch_client.post("/v1/chat/completions", json=body(messages=long, stream=stream))
+    assert r.status_code == 400 and "max_model_len" in r.json()["detail"]
+    assert not batch.waiting and not batch.running

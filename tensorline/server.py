@@ -41,6 +41,7 @@ class ChatRequest(BaseModel):
     max_tokens: int = 128
     temperature: float = 0.0
     top_p: float = 1.0
+    stop: str | list[str] | None = None
     stream: bool = False
     response_format: Optional[dict] = None   # {"type": "json_object" | "json_schema", ...}
 
@@ -175,7 +176,8 @@ def create_app(target: Engine | ModelManager) -> FastAPI:
         """Yield (text delta, stats), then (None, stats) when generation ends."""
         prompt = engine.render_chat([m.model_dump() for m in req.messages])
         params = SamplingParams(req.max_tokens, req.temperature, req.top_p, constraint=constraint,
-                                lora=adapter(req.model))
+                                lora=adapter(req.model),
+                                stop=tuple(s for s in ([req.stop] if isinstance(req.stop, str) else req.stop or []) if s))
         stats = GenStats()
         if hasattr(engine, "astream"):        # batch engine: native asyncio, no thread per request
             async for delta in engine.astream(prompt, params, stats):

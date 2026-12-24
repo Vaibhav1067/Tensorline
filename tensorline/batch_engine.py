@@ -30,7 +30,7 @@ from typing import AsyncIterator, Iterator
 
 import torch
 
-from .detok import IncrementalDetokenizer
+from .detok import IncrementalDetokenizer, StopStrings
 from .engine import Engine, GenStats, SamplingParams, sample
 from .metrics import EngineMetrics
 from .paged import BlockAllocator, PagedModel, SeqChunk, block_hash
@@ -204,13 +204,18 @@ class BatchEngine(Engine):
     def stream(self, prompt: str, params: SamplingParams, stats: GenStats) -> Iterator[str]:
         """Blocking generator of text deltas (same shape as the naive Engine)."""
         seq = self._submit(prompt, params, stats, _Sink())
-        detok = IncrementalDetokenizer(self.tokenizer)
+        detok, cut = IncrementalDetokenizer(self.tokenizer), StopStrings(params.stop)
         try:
             while (item := seq.out.q.get()) is not None:
                 if isinstance(item, Exception):
                     raise item
-                if delta := detok.push([item]):
+                if delta := cut.push(detok.push([item])):
                     yield delta
+                if cut.hit:
+                    self._stopped(seq)
+                    return
+            if tail := cut.flush():
+                yield tail
         finally:
             self.abort(seq)
 
@@ -219,7 +224,7 @@ class BatchEngine(Engine):
         the consumer is busy are coalesced into one delta, so a slow client costs one event per
         wakeup rather than one per token."""
         seq = self._submit(prompt, params, stats, _Sink(asyncio.get_running_loop()))
-        q, detok = seq.out.q, IncrementalDetokenizer(self.tokenizer)
+        q, detok, cut = seq.out.q, IncrementalDetokenizer(self.tokenizer), StopStrings(params.stop)
         try:
             while True:
                 items = [await q.get()]
@@ -233,12 +238,24 @@ class BatchEngine(Engine):
                     if isinstance(it, Exception):
                         raise it
                     ids.append(it)
-                if ids and (delta := detok.push(ids)):
+                if ids and (delta := cut.push(detok.push(ids))):
                     yield delta
+                if cut.hit:
+                    self._stopped(seq)
+                    return
                 if done:
+                    if tail := cut.flush():
+                        yield tail
                     return
         finally:
             self.abort(seq)
+
+    def _stopped(self, seq: Sequence) -> None:
+        """The consumer saw a stop string. The caller's `finally` aborts the sequence, and the
+        scheduler may still run it for a step, so detach the caller's stats from it first."""
+        stats, seq.stats = seq.stats, GenStats()
+        stats.finish_reason = "stop"
+        stats.total_s = time.perf_counter() - seq.t_submit
 
     # ---- output delivery (scheduler thread) ----
     def _emit(self, seq: Sequence, item) -> None:
@@ -429,6 +446,7 @@ class BatchEngine(Engine):
             self._finish(seq, "stop")
             return
         seq.tokens.append(tok)
+        seq.stats.completion_tokens = seq.num_generated
         self.metrics.tokens_generated += 1
         self._emit(seq, tok)
         if seq.num_generated >= seq.params.max_tokens or len(seq.tokens) >= self.max_model_len:

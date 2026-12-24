@@ -14,6 +14,8 @@ from typing import Iterator
 import torch
 from transformers import AutoModelForCausalLM, AutoTokenizer
 
+from .detok import StopStrings
+
 
 def pick_device(requested: str = "auto") -> str:
     if requested != "auto":
@@ -27,6 +29,7 @@ class SamplingParams:
     temperature: float = 0.0  # 0 => greedy
     top_p: float = 1.0
     stop_token_ids: set[int] = field(default_factory=set)
+    stop: tuple[str, ...] = ()  # stop strings; the output ends just before the first one
     lora: str | None = None    # LoRA adapter name (BatchEngine with adapters loaded)
     constraint: object = None  # e.g. constrain.JsonConstraint: picks only tokens that keep output valid
 
@@ -103,6 +106,7 @@ class Engine:
             stats.prompt_tokens = ids.shape[1]
             out_ids: list[int] = []
             emitted = ""
+            cut = StopStrings(params.stop)
             past = None
             inp = ids
             for step in range(params.max_tokens):
@@ -119,8 +123,13 @@ class Engine:
                 text = self.tokenizer.decode(out_ids, skip_special_tokens=True)
                 if not text.endswith("�"):
                     delta, emitted = text[len(emitted):], text
-                    if delta:
+                    if delta := cut.push(delta):
                         yield delta
+                    if cut.hit:
+                        stats.finish_reason = "stop"
+                        break
                 inp = torch.tensor([[tok]], device=self.device)
+            if tail := cut.flush():
+                yield tail
             stats.completion_tokens = len(out_ids)
             stats.total_s = time.perf_counter() - t0

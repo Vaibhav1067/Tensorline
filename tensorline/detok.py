@@ -25,3 +25,33 @@ class IncrementalDetokenizer:
             self.prefix, self.read = self.read, len(self.ids)
             return new_text[len(prefix_text):]
         return ""
+
+
+class StopStrings:
+    """Cut streamed text at the first stop string. A stop string can straddle several deltas, so any
+    tail that might still turn into one is held back until the next delta settles it. The result
+    does not depend on how the text was split into deltas."""
+
+    def __init__(self, stops: tuple[str, ...]):
+        self.stops = stops
+        self.held = ""
+        self.hit = False
+
+    def push(self, delta: str) -> str:
+        """Text that is now safe to emit. After `hit`, nothing more should be pushed."""
+        if not self.stops:
+            return delta
+        text = self.held + delta
+        ends = [(i + len(s), i) for s in self.stops if (i := text.find(s)) >= 0]
+        if ends:
+            self.hit, self.held = True, ""
+            return text[:min(ends)[1]]           # the match that completes first wins
+        keep = next((n for n in range(min(len(text), max(map(len, self.stops)) - 1), 0, -1)
+                     if text.endswith(tuple(s[:n] for s in self.stops if len(s) > n))), 0)
+        self.held = text[len(text) - keep:]
+        return text[:len(text) - keep]
+
+    def flush(self) -> str:
+        """The held tail, once generation has ended without completing a stop string."""
+        out, self.held = self.held, ""
+        return out

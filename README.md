@@ -20,6 +20,7 @@ decode, quantisation and multi-model serving. Every claim is backed by a reprodu
 ## Quickstart
 
 ```bash
+git clone https://github.com/Vaibhav1067/Tensorline && cd Tensorline
 python -m venv .venv && .venv/Scripts/activate        # Windows; use bin/activate elsewhere
 pip install torch --index-url https://download.pytorch.org/whl/cu124
 pip install -e .[dev]
@@ -41,7 +42,11 @@ curl http://127.0.0.1:8000/v1/chat/completions -H "Content-Type: application/jso
 ```
 
 Any OpenAI client works: `OpenAI(base_url="http://127.0.0.1:8000/v1", api_key="x")`, including
-`response_format` for JSON mode (see [Structured output](#structured-output-json-mode)).
+`stop`, `max_completion_tokens` and `response_format` for JSON mode. `--api-key KEY` (or `TL_API_KEY`)
+requires a bearer token on `/v1` and `/admin`; set it before exposing the server beyond localhost.
+
+More: [features](docs/FEATURES.md) (JSON mode, multi-LoRA, multi-model, dashboard) ·
+[benchmarks](docs/BENCHMARKS.md) · [design](docs/DESIGN.md) · [testing](docs/TESTING.md)
 
 ## Results
 

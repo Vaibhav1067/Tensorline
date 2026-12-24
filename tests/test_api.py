@@ -117,3 +117,14 @@ def test_error_after_the_stream_started_is_reported_in_band():
     last = [l for l in r.text.splitlines() if l.startswith("data: ")][-1]
     assert r.status_code == 200 and "outgrew" in json.loads(last[6:])["error"]["message"]
     eng.shutdown()
+
+
+def test_api_key_guards_generation_and_admin(engine):
+    c = TestClient(create_app(engine, api_key="test-key"))
+    for method, path in [("POST", "/v1/chat/completions"), ("GET", "/v1/models"),
+                         ("GET", "/admin/models"), ("POST", "/admin/burst")]:
+        for headers in ({}, {"Authorization": "Bearer wrong"}, {"Authorization": "test-key"}):
+            assert c.request(method, path, json=body(), headers=headers).status_code == 401, path
+    ok = {"Authorization": "Bearer test-key"}
+    assert c.post("/v1/chat/completions", json=body(), headers=ok).status_code == 200
+    assert c.get("/health").status_code == c.get("/metrics").status_code == c.get("/").status_code == 200

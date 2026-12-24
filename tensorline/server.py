@@ -4,6 +4,7 @@ field picks one; models load on demand and are evicted LRU under a memory budget
 from __future__ import annotations
 
 import asyncio
+import hmac
 import json
 import os
 import threading
@@ -11,7 +12,7 @@ import time
 import uuid
 from typing import Literal, Optional
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from jinja2 import TemplateError
 from pydantic import BaseModel, Field, field_validator
@@ -59,10 +60,19 @@ class ChatRequest(BaseModel):
     response_format: Optional[dict] = None   # {"type": "json_object" | "json_schema", ...}
 
 
-def create_app(target: Engine | ModelManager) -> FastAPI:
+def create_app(target: Engine | ModelManager, api_key: str | None = None) -> FastAPI:
     single = not isinstance(target, ModelManager)
     manager = ModelManager.single(target) if single else target
-    app = FastAPI(title="Tensorline")
+
+    async def auth(request: Request):
+        """With --api-key, /v1/* and /admin/* need `Authorization: Bearer KEY`; health, metrics and
+        the dashboard page stay open."""
+        if api_key and request.url.path.startswith(("/v1/", "/admin/")):
+            sent = request.headers.get("authorization", "")
+            if not hmac.compare_digest(sent.encode(), f"Bearer {api_key}".encode()):
+                raise HTTPException(401, "missing or wrong API key", {"WWW-Authenticate": "Bearer"})
+
+    app = FastAPI(title="Tensorline", dependencies=[Depends(auth)])
 
     def resolve(name: str | None) -> str:
         if single or not name:                # one model: any name (e.g. an OpenAI default) maps to it
@@ -293,6 +303,8 @@ def main():
     ap.add_argument("--dtype", default="auto")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=8000)
+    ap.add_argument("--api-key", default=os.getenv("TL_API_KEY"),
+                    help="require this bearer token on /v1 and /admin (default: $TL_API_KEY, else open)")
     ap.add_argument("--engine", choices=["batch", "naive"], default="batch",
                     help="batch: continuous batching + paged KV (Phase 2); naive: one request at a time")
     ap.add_argument("--max-num-seqs", type=int, default=64)
@@ -325,7 +337,7 @@ def main():
         import torch
         budget = a.gpu_budget_gb or 0.9 * torch.cuda.get_device_properties(0).total_memory / 2**30
         specs = [ModelSpec.parse(s, a.kv_cache_gb or 1.0) for s in a.serve]
-        uvicorn.run(create_app(ModelManager(specs, int(budget * 2**30))), host=a.host, port=a.port)
+        uvicorn.run(create_app(ModelManager(specs, int(budget * 2**30)), a.api_key), host=a.host, port=a.port)
         return
     if a.engine == "naive":
         engine = Engine(a.model, a.device, a.dtype, quant=a.quant)
@@ -340,7 +352,7 @@ def main():
                              graph_warmup_tokens=a.graph_warmup_tokens, overlap=not a.no_overlap,
                              spec_tokens=a.spec_tokens, kv_dtype=a.kv_cache_dtype,
                              lora_adapters=dict(x.split("=", 1) for x in a.lora) or None)
-    uvicorn.run(create_app(engine), host=a.host, port=a.port)
+    uvicorn.run(create_app(engine, a.api_key), host=a.host, port=a.port)
 
 
 if __name__ == "__main__":

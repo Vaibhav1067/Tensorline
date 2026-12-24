@@ -201,6 +201,17 @@ function lineChart(el, key, unit, digits) {
 const drawTps = lineChart($("c-tps"), "tps", "tok/s", 0);
 const drawRun = lineChart($("c-run"), "run", "sequences", 0);
 
+// ---------- API calls (asks for the key once if the server was started with --api-key) ----------
+async function api(url, opts) {
+  const key = sessionStorage.getItem("tl-key");
+  const r = await fetch(url, {...opts, headers: {"Content-Type": "application/json", ...(key && {Authorization: `Bearer ${key}`})}});
+  if (r.status !== 401) return r;
+  const entered = prompt("This server needs an API key:");
+  if (!entered) return r;
+  sessionStorage.setItem("tl-key", entered);
+  return api(url, opts);
+}
+
 // ---------- polling ----------
 let lastModels = "";
 async function poll() {
@@ -249,7 +260,7 @@ async function poll() {
 $("models").addEventListener("click", async (ev) => {
   const b = ev.target.closest("button"); if (!b) return;
   b.disabled = true;
-  const r = await fetch(`/admin/models/${encodeURIComponent(b.dataset.name)}/${b.dataset.act}`, {method: "POST"});
+  const r = await api(`/admin/models/${encodeURIComponent(b.dataset.name)}/${b.dataset.act}`, {method: "POST"});
   if (!r.ok) alert((await r.json()).detail || r.statusText);
   poll();
 });
@@ -258,7 +269,7 @@ setInterval(poll, 1000); poll();
 // ---------- streaming chat ----------
 async function stream(body, onDelta) {
   const t0 = performance.now(); let ttft = null, usage = null;
-  const r = await fetch("/v1/chat/completions", {method: "POST", headers: {"Content-Type": "application/json"},
+  const r = await api("/v1/chat/completions", {method: "POST",
     body: JSON.stringify({...body, stream: true})});
   if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
   const reader = r.body.getReader(), dec = new TextDecoder(); let buf = "";
@@ -293,7 +304,7 @@ $("burst").addEventListener("click", async () => {
   const n = +$("burst-n").value, tok = +$("burst-tok").value;
   $("burst").disabled = true; $("burststats").textContent = `running ${n} concurrent requests…`;
   try {
-    const r = await fetch("/admin/burst", {method: "POST", headers: {"Content-Type": "application/json"},
+    const r = await api("/admin/burst", {method: "POST",
       body: JSON.stringify({n, max_tokens: tok, model: $("model").value})});
     const b = await r.json();
     if (!r.ok) throw new Error(b.detail || r.statusText);

@@ -297,6 +297,7 @@ def main():
                     help="batch: continuous batching + paged KV (Phase 2); naive: one request at a time")
     ap.add_argument("--max-num-seqs", type=int, default=64)
     ap.add_argument("--max-batched-tokens", type=int, default=2048)
+    ap.add_argument("--max-model-len", type=int, default=4096, help="longest prompt + output per request")
     ap.add_argument("--num-blocks", type=int, default=None, help="KV blocks (default: fit 60%% of free VRAM)")
     ap.add_argument("--no-cuda-graphs", action="store_true", help="run decode steps eagerly")
     ap.add_argument("--spec-tokens", type=int, default=4,
@@ -332,6 +333,7 @@ def main():
         from .batch_engine import BatchEngine
         engine = BatchEngine(a.model, a.device, a.dtype, num_blocks=a.num_blocks,
                              max_num_seqs=a.max_num_seqs, max_batched_tokens=a.max_batched_tokens,
+                             max_model_len=a.max_model_len,
                              cuda_graphs=not a.no_cuda_graphs,
                              prefix_caching=not a.no_prefix_caching,
                              quant=a.quant, kv_cache_gb=a.kv_cache_gb,

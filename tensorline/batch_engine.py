@@ -338,10 +338,8 @@ class BatchEngine(Engine):
                 continue
             while not self._grow(seq, seq.num_computed + n):
                 if self.running == [seq]:        # alone and still out of blocks: it can never fit.
-                    self.running.remove(seq)     # (preempting it would recompute and loop forever)
-                    self._release(seq)
-                    seq.done = True
-                    self._emit(seq, RuntimeError("sequence outgrew the whole KV cache"))
+                    # (preempting it would recompute and loop forever)
+                    self._fail(seq, RuntimeError("sequence outgrew the whole KV cache"))
                     break
                 victim = self.running[-1]        # newest running sequence
                 self._preempt(victim)
@@ -374,6 +372,13 @@ class BatchEngine(Engine):
             plan.append((seq, n))
             budget -= n
         return plan
+
+    def _fail(self, seq: Sequence, err: Exception) -> None:
+        """End one running sequence with an error; the rest of the batch carries on."""
+        seq.done = True
+        self.running.remove(seq)
+        self._release(seq)
+        self._emit(seq, err)
 
     def _finish(self, seq: Sequence, reason: str) -> None:
         seq.done = True
@@ -409,7 +414,11 @@ class BatchEngine(Engine):
             self._publish_full_blocks(seq)
         now = time.perf_counter()
         for i, seq in enumerate(sampled):
-            tok = greedy[i] if seq.params.plain_greedy else sample(logits[i], seq.params)
+            try:
+                tok = greedy[i] if seq.params.plain_greedy else sample(logits[i], seq.params)
+            except Exception as e:            # bad sampling params or constraint: this request only
+                self._fail(seq, e)
+                continue
             self._accept(seq, tok, now)
 
     def _accept(self, seq: Sequence, tok: int, now: float) -> None:

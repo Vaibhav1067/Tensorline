@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from tensorline.batch_engine import BatchEngine
-from tensorline.engine import Engine, GenStats, SamplingParams
+from tensorline.engine import Engine, GenStats, SamplingParams, sample
 from tensorline.paged import PagedModel, SeqChunk
 
 TINY = "hf-internal-testing/tiny-random-LlamaForCausalLM"
@@ -101,3 +101,35 @@ def test_sequence_outgrowing_whole_cache_errors_not_livelocks():
     assert eng.alloc.num_free == eng.alloc.num_blocks
     text = "".join(eng.stream("hi", SamplingParams(2, stop_token_ids=NO_STOP), GenStats()))
     assert text                                     # the engine is still serving
+
+
+def test_one_bad_sampler_does_not_fail_the_rest_of_the_batch(naive):
+    """A request whose sampling raises gets its own error; everyone batched with it is unaffected."""
+    class Broken:
+        def pick(self, *_):
+            raise ValueError("boom")
+
+    eng = BatchEngine(TINY, device="cpu", num_blocks=64, max_num_seqs=8)
+    want = "".join(naive.stream(PROMPTS[0], SamplingParams(12, stop_token_ids=NO_STOP), GenStats()))
+    results, errors = {}, {}
+
+    def go(i, params):
+        try:
+            results[i] = "".join(eng.stream(PROMPTS[0], params, GenStats()))
+        except Exception as e:
+            errors[i] = str(e)
+
+    ts = [threading.Thread(target=go, args=(i, SamplingParams(12, stop_token_ids=NO_STOP,
+                                                              constraint=Broken() if i == 2 else None)))
+          for i in range(5)]
+    [t.start() for t in ts]
+    [t.join(60) for t in ts]
+    assert errors == {2: "boom"}
+    assert results == {i: want for i in (0, 1, 3, 4)}
+    assert eng.alloc.num_free == eng.alloc.num_blocks
+    eng.shutdown()
+
+
+def test_top_p_zero_is_greedy():
+    logits = torch.tensor([0.1, 3.0, 0.2])
+    assert {sample(logits, SamplingParams(temperature=1.0, top_p=0.0)) for _ in range(20)} == {1}

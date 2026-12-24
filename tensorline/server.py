@@ -267,8 +267,12 @@ def create_app(target: Engine | ModelManager) -> FastAPI:
             # event instead of serialising the whole chunk dict.
             head = json.dumps(chunk)[:-1] + ', "choices": [{"index": 0, "delta": {"content": '
             tail = '}, "finish_reason": null}]}\n\n'
-            async for delta in deltas:
-                yield "data: " + head + json.dumps(delta) + tail
+            try:
+                async for delta in deltas:
+                    yield "data: " + head + json.dumps(delta) + tail
+            except Exception as e:             # the 200 is already sent, so report it in-band
+                yield f"data: {json.dumps({'error': {'message': str(e), 'type': type(e).__name__}})}\n\n"
+                return
             end = {"index": 0, "delta": {}, "finish_reason": stats.finish_reason}
             yield f"data: {json.dumps({**chunk, 'choices': [end], 'usage': usage(stats)})}\n\n"
             yield "data: [DONE]\n\n"

@@ -108,3 +108,12 @@ def test_content_parts_equal_plain_string(client):
 
 def test_n_greater_than_one_is_refused_not_ignored(client):
     assert client.post("/v1/chat/completions", json=body(n=2)).status_code == 422
+
+
+def test_error_after_the_stream_started_is_reported_in_band():
+    """The prompt fits but the generation outgrows the KV cache, long after the 200 was sent."""
+    eng = BatchEngine(TINY, device="cpu", num_blocks=8, block_size=2, max_num_seqs=2)
+    r = TestClient(create_app(eng)).post("/v1/chat/completions", json=body(max_tokens=60, stream=True))
+    last = [l for l in r.text.splitlines() if l.startswith("data: ")][-1]
+    assert r.status_code == 200 and "outgrew" in json.loads(last[6:])["error"]["message"]
+    eng.shutdown()

@@ -212,3 +212,7 @@ paged-attention kernel for long contexts at small batch sizes.
 6 GB of VRAM shapes the design. A 0.5B model in fp16 is about 1 GB of weights, which leaves about
 4 GB for KV cache; that headroom is what makes large batches possible.
 The 3B model only fits quantised. Without CUDA, everything falls back to CPU fp32.
+
+## License
+
+[MIT](LICENSE)

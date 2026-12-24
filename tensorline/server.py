@@ -9,21 +9,31 @@ import os
 import threading
 import time
 import uuid
-from typing import Optional
+from typing import Literal, Optional
 
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import FileResponse, PlainTextResponse, StreamingResponse
 from jinja2 import TemplateError
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .constrain import from_response_format
 from .engine import Engine, GenStats, SamplingParams
 from .manager import ModelManager, ModelSpec
 
 
+class TextPart(BaseModel):
+    type: Literal["text"]
+    text: str
+
+
 class Message(BaseModel):
     role: str
-    content: str
+    content: str | list[TextPart]
+
+    @field_validator("content")
+    @classmethod
+    def flatten(cls, v):
+        return v if isinstance(v, str) else "\n".join(p.text for p in v)
 
 
 class BurstRequest(BaseModel):

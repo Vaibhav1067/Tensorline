@@ -95,3 +95,12 @@ def test_max_completion_tokens(client):
     """Current OpenAI clients send max_completion_tokens; it used to be ignored (128 tokens came back)."""
     r = client.post("/v1/chat/completions", json={"messages": body()["messages"], "max_completion_tokens": 3})
     assert r.json()["usage"]["completion_tokens"] <= 3
+
+
+def test_content_parts_equal_plain_string(client):
+    parts = [{"role": "user", "content": [{"type": "text", "text": "hello"}]}]
+    plain, split = (client.post("/v1/chat/completions", json=b).json()["choices"]
+                    for b in (body(), body(messages=parts)))
+    assert plain == split
+    image = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}]
+    assert client.post("/v1/chat/completions", json=body(messages=image)).status_code == 422

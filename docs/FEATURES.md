@@ -14,7 +14,7 @@ curl http://127.0.0.1:8000/v1/chat/completions -H "Content-Type: application/jso
 
 `response_format` accepts `json_object` (any JSON object) or `json_schema`, using the subset real
 requests rely on: types, properties (closed), required, items and enum. A character-level JSON
-pushdown automaton ([`tensorline/constrain.py`](../tensorline/constrain.py)) checks every candidate
+pushdown automaton ([`tensorline/constrain.py`](https://github.com/Vaibhav1067/Tensorline/blob/main/tensorline/constrain.py)) checks every candidate
 token's text before it can be sampled. Candidates are walked in logit order: top-32, then 512, then
 the whole vocabulary only if needed. For greedy decoding this is exactly the argmax over valid
 tokens. EOS is allowed only once the document is complete. Constrained requests skip the on-GPU
@@ -35,7 +35,7 @@ tensorline --lora pirate=adapters/pirate --lora french=adapters/french
 ```
 
 One copy of the base weights serves any number of LoRA adapters, **mixed freely within one
-batch**, as in S-LoRA and Punica ([`tensorline/lora.py`](../tensorline/lora.py)). Each targeted
+batch**, as in S-LoRA and Punica ([`tensorline/lora.py`](https://github.com/Vaibhav1067/Tensorline/blob/main/tensorline/lora.py)). Each targeted
 linear layer keeps W and gets a stack of every adapter's A and B. Slot 0 is all zeros, which is
 the base model. Each token carries a slot index:
 - **Eager steps** group rows by adapter and run two small matmuls per adapter (SGMV-style).
@@ -45,8 +45,8 @@ the base model. Each token carries a slot index:
 - The prefix cache is namespaced per adapter, because the same text has different K/V under
   different adapters.
 
-Adapters load from the standard PEFT layout. The two demo adapters in [`adapters/`](../adapters)
-(4 MB each) were trained here with [`bench/train_lora.py`](../bench/train_lora.py) by
+Adapters load from the standard PEFT layout. The two demo adapters in [`adapters/`](https://github.com/Vaibhav1067/Tensorline/blob/main/adapters)
+(4 MB each) were trained here with [`bench/train_lora.py`](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/train_lora.py) by
 **system-prompt distillation**:
 1. Tensorline serves the base model *with* a style system prompt to generate 600 answers.
 2. Answers where the 0.5B model ignored its system prompt are filtered out.
@@ -64,7 +64,7 @@ and two held-out questions (first words of each answer, greedy):
 A 0.5B base model limits how strong a persona can get. On 4 held-out questions, the pirate
 adapter showed its style 4/4 and the French adapter 3/4 (it answered the tea question in
 English). Correctness is checked separately with random adapters
-([`tests/test_lora.py`](../tests/test_lora.py)). A batch mixing two adapters and the base model must
+([`tests/test_lora.py`](https://github.com/Vaibhav1067/Tensorline/blob/main/tests/test_lora.py)). A batch mixing two adapters and the base model must
 equal three separate models with each adapter **merged into the weights**, under plain,
 chunked-prefill and preemption schedules. On the GPU, graph-decoded logits are compared with
 merged references within fp16 tolerance.
@@ -72,7 +72,7 @@ merged references within fp16 tolerance.
 ## Multi-model serving
 
 `tensorline --serve small=Qwen/Qwen2.5-0.5B-Instruct --serve big=Qwen/Qwen2.5-1.5B-Instruct:int4 --gpu-budget-gb 5`
-serves several models from one GPU ([`tensorline/manager.py`](../tensorline/manager.py)). A request's
+serves several models from one GPU ([`tensorline/manager.py`](https://github.com/Vaibhav1067/Tensorline/blob/main/tensorline/manager.py)). A request's
 `model` field picks the model, and models load on first use. A footprint estimate from the config
 (per-layer bytes for the quant mode, plus KV cache) is checked against the budget, and the least
 recently used *idle* model is evicted when the budget would be exceeded. Busy models are never
@@ -82,7 +82,7 @@ scheduler and frees weights, KV cache and CUDA graphs. Admin: `GET /admin/models
 
 ## Dashboard
 
-`http://localhost:8000/` serves a live dashboard ([`tensorline/static/dashboard.html`](../tensorline/static/dashboard.html),
+`http://localhost:8000/` serves a live dashboard ([`tensorline/static/dashboard.html`](https://github.com/Vaibhav1067/Tensorline/blob/main/tensorline/static/dashboard.html),
 no external dependencies, light/dark). It shows tiles for output tok/s, the running batch and
 queue, KV-cache use, prefix-cache hit rate and windowed TTFT percentiles; 2-minute charts of
 throughput and batch size with hover readouts; a streaming chat playground that reports TTFT,

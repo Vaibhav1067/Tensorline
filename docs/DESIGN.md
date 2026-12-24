@@ -4,7 +4,7 @@ This document follows one chat request from the HTTP socket to the GPU and back.
 it explains what the code does, why it does it that way, and what was tried first. The README
 has the numbers; this file has the reasoning.
 
-File references are to [`tensorline/`](../tensorline).
+File references are to [`tensorline/`](https://github.com/Vaibhav1067/Tensorline/blob/main/tensorline).
 
 ---
 

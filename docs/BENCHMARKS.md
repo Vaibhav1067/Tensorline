@@ -1,19 +1,19 @@
 # Benchmarks
 
-Every optimisation with its before/after numbers, including the ones that did not help. The short version is in the [README](../README.md#results).
+Every optimisation with its before/after numbers, including the ones that did not help. The short version is in the [README](https://github.com/Vaibhav1067/Tensorline/blob/main/README.md#results).
 
 Reference hardware: **NVIDIA RTX 3050 Laptop (6 GB VRAM)**, 16 GB RAM, Windows 11.
-Model: Qwen2.5-0.5B-Instruct, fp16, greedy, 128 max output tokens. Harness: [`bench/bench.py`](../bench/bench.py)
+Model: Qwen2.5-0.5B-Instruct, fp16, greedy, 128 max output tokens. Harness: [`bench/bench.py`](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/bench.py)
 (streaming clients, works against any OpenAI-compatible server). Raw results live in `bench/results/`.
 
 ## Naive vs continuous batching vs batching + CUDA graphs
 
 ![Output throughput vs concurrent requests](throughput.svg)
 
-All three engines were run back to back by [`bench/run_compare.sh`](../bench/run_compare.sh) in the
+All three engines were run back to back by [`bench/run_compare.sh`](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/run_compare.sh) in the
 same machine state. Each level sends max(16, 2 × concurrency) streaming requests with 128 output
-tokens each ([naive](../bench/results/naive.json), [eager](../bench/results/eager.json),
-[graphs](../bench/results/graphs.json)).
+tokens each ([naive](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/results/naive.json), [eager](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/results/eager.json),
+[graphs](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/results/graphs.json)).
 
 **Throughput (output tok/s)**
 
@@ -54,10 +54,10 @@ What the numbers show:
 
 Both servers run the same model, Qwen2.5-0.5B-Instruct fp16, on the same GPU with the same
 client (`bench/bench.py`, OpenAI API, streaming, 128 output tokens), back to back via
-[`bench/run_vs_ollama.sh`](../bench/run_vs_ollama.sh). Ollama 0.35.1 runs with all layers on the GPU,
+[`bench/run_vs_ollama.sh`](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/run_vs_ollama.sh). Ollama 0.35.1 runs with all layers on the GPU,
 flash attention, a 512-token context per slot, and 16 parallel slots. With 64 slots, its
 llama-server spends its time saving idle slots to a host-side prompt cache and collapses to 94
-tok/s at concurrency 16 ([raw](../bench/results/vs_ollama.json)).
+tok/s at concurrency 16 ([raw](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/results/vs_ollama.json)).
 
 | Concurrency | Ollama tok/s | **Tensorline tok/s** | Ollama TTFT p50 | **Tensorline TTFT p50** | Ollama latency p99 | **Tensorline latency p99** |
 |---:|---:|---:|---:|---:|---:|---:|
@@ -66,7 +66,7 @@ tok/s at concurrency 16 ([raw](../bench/results/vs_ollama.json)).
 | 16 | 407.7 | **1092.5** (2.7×) | **142 ms** | 164 ms | 5.46 s | **1.58 s** |
 | 64 | 785.1 | **2487.3** (3.2×) | 5.14 s | **577 ms** | 8.88 s | **2.93 s** |
 
-([Tensorline](../bench/results/vs_tensorline.json), [Ollama, 16 slots](../bench/results/vs_ollama_p16.json).)
+([Tensorline](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/results/vs_tensorline.json), [Ollama, 16 slots](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/results/vs_ollama_p16.json).)
 Ollama (llama.cpp: C++ and hand-tuned CUDA, no Python on the hot path) keeps a 3% edge for a
 single stream, down from 24% before the kernel and scheduling work below. From 4 concurrent
 requests up, Tensorline leads: 2.7× at 16 and **3.2× at 64**, with a third of the p99 latency.
@@ -88,7 +88,7 @@ Tensorline pre-captured graphs to 2,048 tokens
 | 16 | 671.2 | **1392.9** (2.1×) | 469 ms | **443 ms** | 13.26 s | **6.57 s** |
 | 64 | 671.8 | **2663.7** (4.0×) | 32.79 s | **649 ms** | 50.43 s | **15.91 s** |
 
-([Tensorline](../bench/results/vs_tensorline_heavy.json), [Ollama](../bench/results/vs_ollama_p16_heavy.json).)
+([Tensorline](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/results/vs_tensorline_heavy.json), [Ollama](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/results/vs_ollama_p16_heavy.json).)
 With long contexts, Tensorline leads even single-stream. The paged-attention kernel reads KV in
 place, while the gather + SDPA path it replaced copied each sequence's padded history every step.
 At 64 concurrent requests it does 4× Ollama's throughput, and median TTFT is 0.65 s against
@@ -101,7 +101,7 @@ a 2,048-token-per-step prefill budget, so the last arrivals wait several steps. 
 > overlap scheduler and speculative decoding landed, happened to run **on battery** (GPU
 > power-limited), so both systems were slower in absolute terms. The ratio held, though, with
 > Tensorline ahead 1.10× / 1.17× / 3.3× / 4.0× at 1 / 4 / 16 / 64
-> ([Tensorline](../bench/results/vs_tensorline_battery.json), [Ollama](../bench/results/vs_ollama_p16_battery.json)).
+> ([Tensorline](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/results/vs_tensorline_battery.json), [Ollama](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/results/vs_ollama_p16_battery.json)).
 > All published tables are plugged-in runs.
 
 > Methodology bug found and fixed: earlier runs of this comparison showed Tensorline swinging
@@ -120,7 +120,7 @@ a 2,048-token-per-step prefill budget, so the last arrivals wait several steps. 
 vLLM does not run on native Windows, so this comparison runs **both** servers inside WSL2 Ubuntu,
 using the same GPU, the same Python environment (vLLM's own torch 2.14 / Triton 3.8), the same
 model and the same load generator, back to back
-([`bench/run_vs_vllm.sh`](../bench/run_vs_vllm.sh)). vLLM 0.34 runs with its defaults: V1 engine,
+([`bench/run_vs_vllm.sh`](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/run_vs_vllm.sh)). vLLM 0.34 runs with its defaults: V1 engine,
 `torch.compile`, full + piecewise CUDA graphs, chunked prefill and prefix caching, with 75% of GPU
 memory. Tensorline runs with its defaults. One difference: vLLM loads Qwen's default bf16,
 Tensorline fp16. Both are 2 bytes and run on the same tensor cores.
@@ -143,8 +143,8 @@ Tensorline fp16. Both are 2 bytes and run on the same tensor cores.
 | 16 | 1,411.6 | 1,270.2 | 90% | 443 ms | **153 ms** |
 | 64 | 2,678.5 | 2,190.1 | 82% | 1,284 ms | **502 ms** |
 
-([short](../bench/results/vs_vllm_tensorline.json) vs [vLLM](../bench/results/vs_vllm_vllm.json);
-[long](../bench/results/vs_vllm_tensorline_heavy.json) vs [vLLM](../bench/results/vs_vllm_vllm_heavy.json).)
+([short](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/results/vs_vllm_tensorline.json) vs [vLLM](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/results/vs_vllm_vllm.json);
+[long](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/results/vs_vllm_tensorline_heavy.json) vs [vLLM](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/results/vs_vllm_vllm_heavy.json).)
 
 Tensorline matches vLLM single-stream and reaches **75–92% of its throughput under load**. The gap
 grows with concurrency, which is where host-side overhead shows up. vLLM's per-step scheduling,
@@ -182,7 +182,7 @@ token becomes one more row of the ordinary CUDA-graph decode batch, at its own p
 same block table, and the paged-attention kernel already gives every row its own length.
 Greedy acceptance keeps the longest draft prefix matching the model's own argmax plus one bonus
 token, so output is **token-identical** to normal decoding (differential test in
-[`tests/test_cuda_graphs.py`](../tests/test_cuda_graphs.py)). Drafting is adaptive. A sequence whose
+[`tests/test_cuda_graphs.py`](https://github.com/Vaibhav1067/Tensorline/blob/main/tests/test_cuda_graphs.py)). Drafting is adaptive. A sequence whose
 drafts keep missing, or whose lookups find nothing 4 times in a row, goes "cold" and stays on the
 overlap pipeline, and it is re-probed every 32 tokens, so open-ended text pays nothing.
 
@@ -202,7 +202,7 @@ speculation per-sequence adaptive and letting cold batches pipeline removed that
 After CUDA graphs, a batch-64 decode step was still about a third host time: reading the sampled
 tokens back, stop checks, streaming and scheduling, all while the GPU sat idle. In steady-state
 decode, the engine now **launches step t+1 before reading back step t**
-([`batch_engine.py`](../tensorline/batch_engine.py) `_continue`). Step t's argmax stays on the GPU
+([`batch_engine.py`](https://github.com/Vaibhav1067/Tensorline/blob/main/tensorline/batch_engine.py) `_continue`). Step t's argmax stays on the GPU
 and is copied device-to-device into step t+1's graph inputs. The readback goes into one of two
 alternating pinned buffers (so t's readback can't race t+1's) and is processed while the GPU runs
 t+1. A sequence that stopped at step t gets one wasted token in t+1, which is discarded.
@@ -217,7 +217,7 @@ pipeline and runs synchronously.
 
 A differential test runs a mix of EOS stops, token limits and staggered arrivals with overlap on
 and off, and requires identical text, finish reasons and token counts, plus no leaked blocks
-([`tests/test_cuda_graphs.py`](../tests/test_cuda_graphs.py)). It also caught a real bug during
+([`tests/test_cuda_graphs.py`](https://github.com/Vaibhav1067/Tensorline/blob/main/tests/test_cuda_graphs.py)). It also caught a real bug during
 development: a sequence finishing mid-resolve had its blocks released before the prefix-cache
 publish ran.
 
@@ -227,7 +227,7 @@ Decode attention used to gather each sequence's whole KV history into a padded b
 (`kc[block_tables]`) and then run SDPA with a length mask. That costs memory traffic proportional
 to the *padded bucket* (up to 2× the real context) and copies the KV cache on every step, which
 grows with context length and batch size.
-[`tensorline/paged_attn.py`](../tensorline/paged_attn.py) is a Triton kernel that walks each
+[`tensorline/paged_attn.py`](https://github.com/Vaibhav1067/Tensorline/blob/main/tensorline/paged_attn.py) is a Triton kernel that walks each
 sequence's block table and reads K/V blocks in place, stopping exactly at the sequence length.
 One program per (sequence, KV head) serves all of that head's GQA query heads with a single
 `tl.dot` and an online softmax over 64-token tiles. It reads only device tensors, so it runs
@@ -241,7 +241,7 @@ benchmarked in isolation; the long-context comparisons with Ollama and vLLM abov
 Timing each component inside a CUDA graph showed that a batch-1 decode step (8.87 ms of GPU
 time; streaming the weights alone would take 6.6 ms) spent about 1.4 ms on launch-bound
 elementwise work. Hugging Face's RMSNorm is 7 kernels × 48 norms, and rotate-half RoPE is about
-12 kernels per layer. [`tensorline/fused.py`](../tensorline/fused.py) replaces each residual-add +
+12 kernels per layer. [`tensorline/fused.py`](https://github.com/Vaibhav1067/Tensorline/blob/main/tensorline/fused.py) replaces each residual-add +
 RMSNorm with one Triton kernel and each layer's q/k RoPE with one in-place kernel:
 
 | Decode step (in-process) | Before | After |
@@ -267,8 +267,8 @@ re-decoded its entire output (O(n²) per request) and then woke the event loop. 
   event, and SSE frames are pre-rendered around a `json.dumps` of the delta only.
 - **Cancellation.** A client disconnect aborts the sequence and frees its KV blocks immediately.
 
-Before and after, back to back on the graphs engine ([before](../bench/results/host_before.json),
-[after](../bench/results/host_after.json)):
+Before and after, back to back on the graphs engine ([before](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/results/host_before.json),
+[after](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/results/host_after.json)):
 
 | Concurrency | tok/s before → **after** | Latency p50 | Latency p99 |
 |---:|---:|---:|---:|
@@ -286,12 +286,12 @@ tokens cached, because the four benchmark prompts repeat.
 
 ## Quantisation (Phase 3)
 
-Weight-only W8A16 / W4A16 with hand-written fused Triton kernels ([`tensorline/kernels.py`](../tensorline/kernels.py)):
+Weight-only W8A16 / W4A16 with hand-written fused Triton kernels ([`tensorline/kernels.py`](https://github.com/Vaibhav1067/Tensorline/blob/main/tensorline/kernels.py)):
 dequantisation is folded algebraically, small-M tiles stream each weight byte once, and split-K
 with a deterministic reduction keeps the GPU busy. `int4` is mixed precision: `v_proj` and
 `down_proj` stay int8, in the spirit of llama.cpp's Q4_K_M.
 
-**Quality**: WikiText-2 perplexity (full test set, 299k tokens, 1024-token windows; [`bench/perplexity.py`](../bench/perplexity.py))
+**Quality**: WikiText-2 perplexity (full test set, 299k tokens, 1024-token windows; [`bench/perplexity.py`](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/perplexity.py))
 
 | Model | fp16 | int8 | int4 (mixed) | int4-all | Weights fp16 → int8 → int4 |
 |---|---:|---:|---:|---:|---|
@@ -337,7 +337,7 @@ kernel work; the 1.5B and 3B rows are from the final run, with startup graph cap
 This is a RAG/agent-style workload. Every request carries the same ~1,000-token system prompt
 plus a unique question (1,032 prompt tokens on average, 128 output tokens). The graphs engine is
 run back to back with caching off vs on (`RUNS="prefix-off prefix-on" bash bench/run_compare.sh`;
-[off](../bench/results/prefix_off.json), [on](../bench/results/prefix_on.json)).
+[off](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/results/prefix_off.json), [on](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/results/prefix_on.json)).
 
 | Concurrency | Prompt tokens from cache | tok/s off → **on** | TTFT p99 off → **on** | Latency p99 off → **on** |
 |---:|---:|---:|---:|---:|
@@ -360,7 +360,7 @@ simultaneous arrivals is admitted before any block has been published, so it get
 
 ![One decode step, eager vs CUDA graph, CPU launches and GPU kernels on one time axis](timeline.svg)
 
-[`bench/profile_step.py`](../bench/profile_step.py) traces three batch-16 decode steps (256-token
+[`bench/profile_step.py`](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/profile_step.py) traces three batch-16 decode steps (256-token
 context) with `torch.profiler` and CUPTI kernel timestamps. It runs under WSL2, because PyTorch on
 Windows records no GPU kernel timeline.
 
@@ -372,7 +372,7 @@ Windows records no GPU kernel timeline.
 The picture shows why CUDA graphs matter at this model size. In eager mode the GPU kernels are
 thin slivers with gaps between them: the GPU spends about 70% of the step **waiting for
 Python to launch the next kernel**. A graph replay is one launch, after which the same kernels run
-back to back. ([raw](../bench/results/profile_step.json))
+back to back. ([raw](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/results/profile_step.json))
 
 ## int8 KV cache
 
@@ -381,7 +381,7 @@ per element instead of 2. The same memory therefore holds **1.94× the tokens**.
 happens inside the Triton paged-attention kernel as each tile is loaded.
 
 **Quality, and a fix found by measuring it.** Perplexity is measured *through the cache*:
-[`bench/kv_perplexity.py`](../bench/kv_perplexity.py) feeds 80 WikiText-2 windows of 1,024 tokens in
+[`bench/kv_perplexity.py`](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/kv_perplexity.py) feeds 80 WikiText-2 windows of 1,024 tokens in
 64-token chunks, so every chunk attends to K/V read back from the cache.
 
 | KV cache | Bytes/token | WikiText-2 ppl | vs fp16 |
@@ -400,7 +400,7 @@ other channels lose precision. The fix is the SmoothQuant trick applied to the c
   unchanged except for rounding.
 - Share *s* within each RoPE pair, because RoPE rotates a pair into itself.
 
-The kernel didn't need to change. ([raw](../bench/results/kv_ppl_qwen0.5b.json))
+The kernel didn't need to change. ([raw](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/results/kv_ppl_qwen0.5b.json))
 
 **Throughput when memory is the limit.** The test sets a fixed 0.5 GB KV budget, uses 64 clients
 with ~890-token unique prompts and 512 output tokens, and runs back to back
@@ -416,4 +416,4 @@ At 64 clients the fp16 cache (2,730 blocks) cannot hold every context. It thrash
 preemptions, each of which recomputes a whole prompt. The int8 cache (5,295 blocks) holds nearly
 all of them. When memory is *not* the limit (16 clients), dequantisation costs about 11%, so
 int8 KV is an opt-in flag rather than the default.
-([fp16](../bench/results/kv_qwen0.5b_auto.json), [int8](../bench/results/kv_qwen0.5b_int8.json))
+([fp16](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/results/kv_qwen0.5b_auto.json), [int8](https://github.com/Vaibhav1067/Tensorline/blob/main/bench/results/kv_qwen0.5b_int8.json))

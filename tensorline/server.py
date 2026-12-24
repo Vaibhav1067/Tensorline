@@ -55,6 +55,7 @@ class ChatRequest(BaseModel):
     top_p: float = Field(1.0, ge=0, le=1)
     stop: str | list[str] | None = None
     stream: bool = False
+    n: Literal[1] = 1                        # refuse n > 1 rather than silently return one choice
     response_format: Optional[dict] = None   # {"type": "json_object" | "json_schema", ...}
 
 

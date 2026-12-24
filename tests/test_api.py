@@ -104,3 +104,7 @@ def test_content_parts_equal_plain_string(client):
     assert plain == split
     image = [{"role": "user", "content": [{"type": "image_url", "image_url": {"url": "x"}}]}]
     assert client.post("/v1/chat/completions", json=body(messages=image)).status_code == 422
+
+
+def test_n_greater_than_one_is_refused_not_ignored(client):
+    assert client.post("/v1/chat/completions", json=body(n=2)).status_code == 422

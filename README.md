@@ -1,9 +1,8 @@
 # Tensorline
 
-A from-scratch LLM inference and serving engine — a mini vLLM. Tensorline serves open-weight
-models behind an OpenAI-compatible API, and is built up phase by phase toward continuous batching,
-a paged KV cache, quantisation and multi-model serving, with every claim backed by a reproducible
-benchmark.
+A from-scratch LLM inference and serving engine: a mini vLLM. Tensorline serves open-weight
+models behind an OpenAI-compatible API, with continuous batching, a paged KV cache, CUDA-graph
+decode, quantisation and multi-model serving. Every claim is backed by a reproducible benchmark.
 
 [![ci](https://github.com/Vaibhav1067/Tensorline/actions/workflows/ci.yml/badge.svg)](https://github.com/Vaibhav1067/Tensorline/actions/workflows/ci.yml)
 
@@ -92,9 +91,9 @@ lower median TTFT on long prompts.
 A walkthrough of one request through every component, with the reasoning behind each design choice: [`docs/DESIGN.md`](docs/DESIGN.md).
 
 ```
-client ──HTTP/SSE──▶ FastAPI (asyncio) ──▶ request thread ──submit──▶ waiting queue
-                                                ▲                         │
-                                       token ids│                         ▼
+client ──HTTP/SSE──▶ FastAPI (asyncio loop) ──────submit──────▶ waiting queue
+                               ▲                                          │
+                               │ one wakeup per step, all tokens          ▼
                               ┌──────────── scheduler thread (owns the GPU) ─────────────┐
                               │ 1. running seqs: next token (decode) or next prompt chunk │
                               │    out of KV blocks? preempt newest seq, recompute later  │
@@ -108,9 +107,9 @@ client ──HTTP/SSE──▶ FastAPI (asyncio) ──▶ request thread ──
   K/V lives in a block pool `[num_blocks, 16, kv_heads, head_dim]`, and each sequence has a block
   table, so memory grows 16 tokens at a time and is freed when the sequence finishes. A step
   flattens every scheduled token from every sequence into one `[T, hidden]` matrix, so the
-  QKV/O/MLP matmuls are shared. Only attention is per-sequence: decode tokens go through one
-  batched SDPA call over K/V gathered via block tables, and prefill chunks run causal attention
-  against their cached context. GQA is handled by folding a KV head's query group into SDPA's
+  QKV/O/MLP matmuls are shared. Only attention is per-sequence: decode tokens go through a Triton
+  kernel ([`tensorline/paged_attn.py`](tensorline/paged_attn.py)) that reads K/V blocks in place,
+  and prefill chunks run causal attention against their cached context. GQA is handled by folding a KV head's query group into SDPA's
   query axis, so K/V are never copied. The HF model supplies only the weights.
 - [`tensorline/batch_engine.py`](tensorline/batch_engine.py): an iteration-level scheduler (Orca/vLLM
   style). Requests join and leave the batch on every step. Prompts longer than the token budget
@@ -119,7 +118,7 @@ client ──HTTP/SSE──▶ FastAPI (asyncio) ──▶ request thread ──
   its stream continues seamlessly.
 - [`tensorline/cuda_graphs.py`](tensorline/cuda_graphs.py): CUDA-graph capture and replay of
   pure-decode steps. Batches are padded to power-of-two buckets for batch size and block-table
-  width, and each bucket's graph is captured lazily. All graphs share one memory pool and one
+  width. The common buckets are captured at startup and the rest on first use. All graphs share one memory pool and one
   logits buffer. Inputs go in with a single host-to-device copy, and padding rows write only to
   a reserved scratch KV block. Steps containing prefill run eagerly.
 - **Output path** ([`tensorline/batch_engine.py`](tensorline/batch_engine.py) `astream`,
@@ -130,8 +129,7 @@ client ──HTTP/SSE──▶ FastAPI (asyncio) ──▶ request thread ──
 - [`tensorline/engine.py`](tensorline/engine.py): model loading and the Phase 1 one-at-a-time loop,
   kept as `--engine naive` as the baseline.
 - [`tensorline/server.py`](tensorline/server.py): `/v1/chat/completions` (streaming and
-  non-streaming), `/v1/models`, `/health`.
-
+  non-streaming), `/v1/models`, `/health`, `/metrics`, the dashboard and the admin endpoints.
 - **Prefix caching** ([`tensorline/paged.py`](tensorline/paged.py) `BlockAllocator`): each full
   block is addressed by a chained content hash, `hash(parent_hash, its 16 token ids)`. Equal hashes
   therefore mean equal K/V. A new request walks its prompt block by block and takes references on
@@ -142,7 +140,6 @@ client ──HTTP/SSE──▶ FastAPI (asyncio) ──▶ request thread ──
   sequence writes K/V only past its fully computed prefix. A fully cached prompt recomputes its
   last block to obtain logits. Responses report `usage.prompt_tokens_details.cached_tokens`,
   matching the OpenAI API.
-
 - **Observability** ([`tensorline/metrics.py`](tensorline/metrics.py)): `GET /metrics` serves
   Prometheus text format with no client library. Per model it reports running/waiting
   sequences, KV blocks (total/free/cached), steps, preemptions, generated and prompt tokens,
@@ -180,11 +177,10 @@ Each phase shipped finished and demoable, with benchmark numbers, before the nex
    by a WikiText-2 ablation, a 3B model that does not fit at fp16 served on 6 GB, and a
    multi-model manager with VRAM budgeting, LRU eviction and verified leak-free unloading.
 4. **Benchmark harness** ✅: an OpenAI-compatible streaming load generator (TTFT, p50/p99, tok/s
-   vs concurrency, cache hits), back-to-back comparison scripts, perplexity evaluation, and a
+   vs concurrency, cache hits), back-to-back comparison scripts, perplexity evaluation, and
    comparisons against Ollama and vLLM (vLLM inside WSL2, where Tensorline runs too, same OS and GPU).
 5. **Production polish** ✅: Prometheus `/metrics`, a live dashboard website, Docker, GitHub
    Actions CI, and README charts.
-
 6. **Beyond the plan** ✅: an int8 KV cache with calibrated per-channel K smoothing, multi-LoRA
    serving inside CUDA graphs, JSON-schema constrained decoding, property-based tests, a
    profiler timeline of the decode step, a vLLM comparison, and [`docs/DESIGN.md`](docs/DESIGN.md).
@@ -198,14 +194,14 @@ paged-attention kernel for long contexts at small batch sizes.
 
 | Part | Choice | Why |
 |---|---|---|
-| Model execution, KV cache, scheduler | **Python + PyTorch** | Model weights, kernels, and the HF ecosystem are all in Python. The scheduler drives the GPU at every decode step, and putting it in another language would add a cross-language hop on the hottest path. vLLM and SGLang make the same choice. Python/dispatch overhead is real at this model size (measured below); it is amortised by batching and next attacked with CUDA graphs rather than by changing language. |
+| Model execution, KV cache, scheduler | **Python + PyTorch** | Model weights, kernels, and the HF ecosystem are all in Python. The scheduler drives the GPU at every decode step, and putting it in another language would add a cross-language hop on the hottest path. vLLM and SGLang make the same choice. Python/dispatch overhead is real at this model size; batching amortises it and CUDA graphs remove most of it (448 launches per step down to 1), without changing language. |
 | HTTP API | **FastAPI + uvicorn (asyncio)** | Async SSE streaming with many idle connections; it shares a process with the engine, so there is no IPC. |
-| Load generator | **Python (httpx, asyncio)** for now | Good enough at the concurrency one 6 GB GPU can serve. If the client becomes the bottleneck in Phase 4, it gets rewritten in **Go** (goroutines, no GIL), and that check is part of the benchmark methodology. |
-| Custom kernels (stretch) | **Triton** | Paged-attention and int8 matmul kernels are written in Python syntax and compiled for the GPU, without a C++/CUDA toolchain on Windows. |
+| Load generator | **Python (httpx, asyncio)** | Good enough at the concurrency one 6 GB GPU can serve. |
+| Custom kernels | **Triton** | Paged-attention, RMSNorm/RoPE and int8/int4 matmul kernels are written in Python syntax and compiled for the GPU, without a C++/CUDA toolchain on Windows. |
 | Not Rust/Go for the engine | — | Rust (candle) and Go have no mature GPU tensor stack for transformer serving. Rewriting the model in either language would mean months on kernels instead of the systems problems: scheduling, memory management, and batching. |
 
 ## Hardware notes
 
 6 GB of VRAM shapes the design. A 0.5B model in fp16 is about 1 GB of weights, which leaves about
-4 GB for KV cache; that headroom is what makes the batching experiments in Phase 2 meaningful.
-1–3B models need the Phase 3 quantisation. Without CUDA, everything falls back to CPU fp32.
+4 GB for KV cache; that headroom is what makes large batches possible.
+The 3B model only fits quantised. Without CUDA, everything falls back to CPU fp32.

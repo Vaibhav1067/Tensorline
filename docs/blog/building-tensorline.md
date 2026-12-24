@@ -27,7 +27,7 @@ Batching helped throughput scale, but each step was still slower than it should 
 
 ![Eager decode keeps the GPU busy 31% of the time, a CUDA graph 97%](timeline.png)
 
-Green is the GPU working. In the top half there's a lot of space between the green.
+Green is the GPU working. In the top half it's thin slivers with gaps in between; in the bottom half it's solid.
 
 One decode step of a model this small is about 450 tiny kernels, and Python launches them one at a time. Launching takes longer than running, so the GPU was busy 31% of the time and waiting for Python the other 69%.
 

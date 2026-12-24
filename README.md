@@ -17,7 +17,7 @@ decode, quantisation and multi-model serving. Every claim is backed by a reprodu
 - **80× over naive one-at-a-time serving** at peak (15.8 → 1,259 tok/s, back to back), through a paged KV cache, continuous batching and CUDA graphs; later optimisations reach 2,487 tok/s.
 - **Serves a 3B model that does not fit in VRAM at fp16** (808 tok/s), using hand-written fused int4/int8 Triton kernels (int8: lossless perplexity).
 - **int8 KV cache at +0.07% perplexity** (per-channel K smoothing), +44% throughput when KV memory is the limit; **multi-LoRA** serving inside CUDA graphs; **JSON-schema constrained decoding**.
-- **Correctness by differential and property-based testing**: the paged engine is token-identical to a reference engine under chunked prefill, preemption, prefix sharing and overlapped scheduling, and Hypothesis-generated random workloads found and pinned down a scheduler livelock; 138 tests (the CPU subset runs in CI; GPU tests run locally).
+- **Correctness by differential and property-based testing**: the paged engine is token-identical to a reference engine under chunked prefill, preemption, prefix sharing and overlapped scheduling, and Hypothesis-generated random workloads found and pinned down a scheduler livelock; 156 tests (the CPU subset runs in CI; GPU tests run locally).
 
 ## Quickstart
 

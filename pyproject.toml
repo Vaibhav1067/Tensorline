@@ -3,6 +3,7 @@ name = "tensorline"
 version = "0.1.0"
 description = "A from-scratch LLM inference and serving engine: continuous batching, paged KV cache, OpenAI-compatible API."
 requires-python = ">=3.10"
+readme = "README.md"
 dependencies = [
   "torch>=2.3",
   "transformers>=4.44",
@@ -15,6 +16,10 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest", "hypothesis"]
+
+[project.urls]
+Homepage = "https://vaibhav1067.github.io/Tensorline"
+Repository = "https://github.com/Vaibhav1067/Tensorline"
 
 [project.scripts]
 tensorline = "tensorline.server:main"

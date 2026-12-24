@@ -10,6 +10,7 @@ dependencies = [
   "fastapi",
   "uvicorn[standard]",
   "httpx",
+  "triton-windows==3.2.*; sys_platform == 'win32'",   # torch pulls in triton itself, but only on Linux
 ]
 
 [project.optional-dependencies]

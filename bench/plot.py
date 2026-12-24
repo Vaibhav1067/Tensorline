@@ -38,9 +38,9 @@ def line_chart(path, title, desc, series):
          'role="img" aria-labelledby="t d" font-family="system-ui,-apple-system,Segoe UI,sans-serif">',
          f'<title id="t">{title}</title>', f'<desc id="d">{desc}</desc>',
          "<style>.bg{fill:#fcfcfb}.ink{fill:#0b0b0b}.ink2{fill:#52514e}.grid{stroke:#e4e3df}" + light +
-         ".ln{fill:none;stroke-width:2}.mk{stroke:#fcfcfb;stroke-width:2}"
+         "path.ln{fill:none;stroke-width:2}circle.mk{stroke:#fcfcfb;stroke-width:2}"  # tag.class: must beat .sN in dark mode
          "@media (prefers-color-scheme:dark){.bg{fill:#1a1a19}.ink{fill:#f0efec}.ink2{fill:#c3c2b7}"
-         ".grid{stroke:#33332f}.mk{stroke:#1a1a19}" + dark + "}</style>",
+         ".grid{stroke:#33332f}circle.mk{stroke:#1a1a19}" + dark + "}</style>",
          f'<rect class="bg" width="{W}" height="{H}" rx="8"/>',
          f'<text class="ink" x="{L}" y="26" font-size="15" font-weight="600">{title}</text>']
     for i in range(5):

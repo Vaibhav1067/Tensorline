@@ -6,6 +6,8 @@ decode, quantisation and multi-model serving. Every claim is backed by a reprodu
 
 [![ci](https://github.com/Vaibhav1067/Tensorline/actions/workflows/ci.yml/badge.svg)](https://github.com/Vaibhav1067/Tensorline/actions/workflows/ci.yml)
 
+**[Website](https://vaibhav1067.github.io/Tensorline/)** · **[Blog post: how it was built](https://vaibhav1067.github.io/Tensorline/blog/building-tensorline.html)**
+
 > Status: **all five planned phases complete, plus a sixth (see Roadmap).** Everything below was measured on one RTX 3050 Laptop GPU (6 GB).
 
 ![Live dashboard under load](docs/dashboard.gif)

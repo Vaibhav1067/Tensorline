@@ -11,3 +11,12 @@ jobs:
       - run: pip install -e .[dev] pyarrow
       - name: CPU test suite (GPU tests skip themselves)
         run: pytest -q --ignore=tests/test_cuda_graphs.py
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t tensorline .
+      - name: The server starts and pip kept the image's CUDA build of torch
+        run: |
+          docker run --rm tensorline --help
+          docker run --rm --entrypoint python tensorline -c "import torch, triton, tensorline.kernels; print(torch.__version__, triton.__version__); assert torch.__version__.startswith('2.6.0') and torch.version.cuda"

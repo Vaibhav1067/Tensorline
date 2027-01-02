@@ -161,7 +161,7 @@ class ModelManager:
                 idle = [s for s in self.slots.values() if s.engine is not None and s.inflight == 0]
                 if idle:
                     victim = min(idle, key=lambda s: s.last_used)
-                    await asyncio.to_thread(self._unload_slot, victim)
+                    await self._unload_slot(victim)
                     self.evictions += 1
                     continue
                 remaining = deadline - time.monotonic()
@@ -181,14 +181,31 @@ class ModelManager:
             slot.footprint = measured + OVERHEAD_BYTES if measured > 0 else need
             slot.last_used = time.monotonic()
 
-    def _unload_slot(self, slot: _Slot) -> None:
+    async def _unload_slot(self, slot: _Slot) -> None:
+        # acquire() can borrow a loaded engine without taking _lock. Detach it on the event
+        # loop, before yielding between the idle check and the worker starting shutdown.
         engine, slot.engine, slot.footprint = slot.engine, None, 0
-        if hasattr(engine, "shutdown"):
-            engine.shutdown()
-        del engine
-        gc.collect()
-        if torch.cuda.is_available():
-            torch.cuda.empty_cache()
+
+        def cleanup():
+            nonlocal engine
+            if hasattr(engine, "shutdown"):
+                engine.shutdown()
+            del engine
+            gc.collect()
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
+
+        # Once detached, finish cleanup under the budget lock even if the caller goes away.
+        worker = asyncio.create_task(asyncio.to_thread(cleanup))
+        cancelled = None
+        while not worker.done():
+            try:
+                await asyncio.shield(worker)
+            except asyncio.CancelledError as exc:
+                cancelled = exc
+        worker.result()
+        if cancelled is not None:
+            raise cancelled
 
     async def unload(self, name: str) -> bool:
         async with self._lock:
@@ -197,7 +214,7 @@ class ModelManager:
                 return False
             if slot.inflight:
                 raise RuntimeError(f"{name} has {slot.inflight} requests in flight")
-            await asyncio.to_thread(self._unload_slot, slot)
+            await self._unload_slot(slot)
             return True
 
     async def load(self, name: str) -> None:

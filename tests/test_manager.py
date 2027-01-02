@@ -2,6 +2,8 @@
 in-flight load per model, HTTP routing, and (GPU) unloading really frees VRAM."""
 import asyncio
 import gc
+import threading
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 import torch
@@ -53,6 +55,47 @@ def test_load_times_out_when_every_model_is_busy():
         await m.acquire("a")
         with pytest.raises(TimeoutError):
             await m.acquire("b")
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("cancellations", [0, 1, 2])
+def test_acquire_does_not_borrow_an_engine_queued_for_unload(monkeypatch, cancellations):
+    monkeypatch.setattr("tensorline.manager.estimate_bytes", lambda spec: 1)
+
+    class Engine:
+        closed = False
+
+        def shutdown(self):
+            self.closed = True
+
+    async def scenario():
+        m = ModelManager([ModelSpec("a", "unused")], budget_bytes=1, engine_factory=lambda spec: Engine())
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        old = await m.acquire("a")
+        await m.release("a")
+
+        # Keep the unload queued until the next acquire has had a turn on the event loop.
+        gate = threading.Event()
+        loop.run_in_executor(None, gate.wait, 10)
+        try:
+            unloading = asyncio.create_task(m.unload("a"))
+            request = asyncio.create_task(m.acquire("a"))
+            await asyncio.sleep(0)
+            for _ in range(cancellations):
+                unloading.cancel()
+                await asyncio.sleep(0)
+        finally:
+            gate.set()
+        if cancellations:
+            with pytest.raises(asyncio.CancelledError):
+                await unloading
+        else:
+            assert await unloading
+        assert old.closed
+        assert await request is not old
+        await m.release("a")
 
     asyncio.run(scenario())
 
